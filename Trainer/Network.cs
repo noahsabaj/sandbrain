@@ -13,33 +13,44 @@ public sealed unsafe class Network
 	public readonly int[] Sizes;
 	public readonly float[] Parameters;
 
+	/// <summary>How many numbers it remembers from one step to the next.</summary>
+	public readonly int Memory;
+
 	// The same weights by input instead of by output, which is the order the forward pass wants
 	readonly float[] turned;
-	readonly int[] weightStart, biasStart;
+	readonly int[] weightStart, biasStart, from, to;
 	readonly float[] m, v;
 	int step;
 
-	public Network( int[] sizes, ref Rng rng, float lastScale )
+	int Layers => from.Length;
+
+	public Network( int[] sizes, ref Rng rng, float lastScale, int memory = 0 )
 	{
 		Sizes = sizes;
-		weightStart = new int[sizes.Length - 1];
-		biasStart = new int[sizes.Length - 1];
+		Memory = memory;
+		(from, to) = NeuralNet.Shape( sizes, memory );
+		weightStart = new int[Layers];
+		biasStart = new int[Layers];
 		var count = 0;
-		for ( var l = 0; l < sizes.Length - 1; l++ )
+		for ( var l = 0; l < Layers; l++ )
 		{
-			weightStart[l] = count; count += sizes[l] * sizes[l + 1];
-			biasStart[l] = count; count += sizes[l + 1];
+			weightStart[l] = count; count += from[l] * to[l];
+			biasStart[l] = count; count += to[l];
 		}
 		Parameters = new float[count];
 		turned = new float[count];
 		m = new float[count];
 		v = new float[count];
-		for ( var l = 0; l < sizes.Length - 1; l++ )
+		for ( var l = 0; l < Layers; l++ )
 		{
-			var scale = (l == sizes.Length - 2 ? lastScale : 1f) / MathF.Sqrt( sizes[l] );
-			for ( var i = 0; i < sizes[l] * sizes[l + 1]; i++ )
+			var scale = (l == Layers - 1 ? lastScale : 1f) / MathF.Sqrt( from[l] );
+			for ( var i = 0; i < from[l] * to[l]; i++ )
 				Parameters[weightStart[l] + i] = Gaussian( ref rng ) * scale;
 		}
+
+		// Some memories start out fleeting, and others last for up to about a hundred steps
+		for ( var i = 0; i < memory; i++ )
+			Parameters[biasStart[Layers - 2] + i] = -MathF.Log( MathF.Pow( 100f, rng.Float() ) );
 		Changed();
 	}
 
@@ -52,9 +63,9 @@ public sealed unsafe class Network
 		if ( MatrixHardware.Available )
 			return;
 
-		for ( var l = 0; l < Sizes.Length - 1; l++ )
+		for ( var l = 0; l < Layers; l++ )
 		{
-			int inputs = Sizes[l], outputs = Sizes[l + 1], start = weightStart[l];
+			int inputs = from[l], outputs = to[l], start = weightStart[l];
 			for ( var o = 0; o < outputs; o++ )
 				for ( var i = 0; i < inputs; i++ )
 					turned[start + i * outputs + o] = Parameters[start + o * inputs + i];
@@ -67,12 +78,27 @@ public sealed unsafe class Network
 		public readonly int Capacity;
 		public readonly float[][] Values, Errors;
 		public readonly float[] Gradient;
+
+		// With a memory: what goes into the last two layers, what comes out of the first of them, and what's remembered after each step
+		public readonly float[] Before, BeforeError, After, AfterError, Change, ChangeError, Remembered, RememberedError;
+
+		/// <summary>
+		/// How what the last layer works from, which is what they made of what they saw and then what they remember, should have
+		/// been different for some other reason, such as to predict better. Added in by Backward, and then cleared.
+		/// </summary>
+		public readonly float[] AlsoWrong;
 		public Tape( Network n, int capacity )
 		{
 			Capacity = capacity;
 			Values = Array.ConvertAll( n.Sizes, s => new float[s * capacity] );
 			Errors = Array.ConvertAll( n.Sizes, s => new float[s * capacity] );
 			Gradient = new float[n.Parameters.Length];
+			if ( n.Memory == 0 ) return;
+			var both = (n.Sizes[^2] + n.Memory) * capacity;
+			(Before, BeforeError, After, AfterError) = (new float[both], new float[both], new float[both], new float[both]);
+			(Change, ChangeError) = (new float[n.Memory * 2 * capacity], new float[n.Memory * 2 * capacity]);
+			(Remembered, RememberedError) = (new float[n.Memory * capacity], new float[n.Memory * capacity]);
+			AlsoWrong = new float[both];
 		}
 		public float[] Input => Values[0];
 		public float[] Output => Values[^1];
@@ -84,55 +110,177 @@ public sealed unsafe class Network
 	{
 		for ( var l = 0; l < Sizes.Length - 1; l++ )
 		{
-			int inputs = Sizes[l], outputs = Sizes[l + 1];
-			var y = t.Values[l + 1];
-			for ( var n = 0; n < count; n++ )
-				Array.Copy( Parameters, biasStart[l], y, n * outputs, outputs );
-
-			fixed ( float* x = t.Values[l], w = &Parameters[weightStart[l]], sideways = &turned[weightStart[l]], to = y )
-			{
-				if ( MatrixHardware.Available )
-					MatrixHardware.MultiplyAdd( count, outputs, inputs, x, inputs, false, w, inputs, true, to, outputs );
-				else
-					MultiplyAdd( count, outputs, inputs, x, inputs, 1, sideways, outputs, to, outputs );
-			}
-
+			Across( l, t.Values[l], 0, t.Values[l + 1], 0, count );
 			if ( l < Sizes.Length - 2 )
-				Tanh( y.AsSpan( 0, count * outputs ) );
+				Tanh( t.Values[l + 1].AsSpan( 0, count * to[l] ) );
 		}
 		return t.Output;
 	}
 
 	/// <summary>Add these samples' gradients, given the errors already written to OutputError.</summary>
-	public void Backward( Tape t, int count )
+	/// <param name="toInputs">Also work out how the inputs should have been different, in Errors[0].</param>
+	public void Backward( Tape t, int count, bool toInputs = false )
 	{
-		for ( var l = Sizes.Length - 2; l >= 0; l-- )
+		Gather( Layers - 1, t.Values[^2], t.Errors[^1], t, count );
+		if ( Layers > 1 ) Back( Layers - 1, t.Errors[^1], 0, t.Errors[^2], 0, count );
+		BackwardHidden( t, count, Layers - 2 );
+		if ( toInputs ) Back( 0, t.Errors[1], 0, t.Errors[0], 0, count );
+	}
+
+	void BackwardHidden( Tape t, int count, int last )
+	{
+		for ( var l = last; l >= 0; l-- )
 		{
-			int inputs = Sizes[l], outputs = Sizes[l + 1];
-			fixed ( float* x = t.Values[l], ex = t.Errors[l], ey = t.Errors[l + 1], g = &t.Gradient[weightStart[l]], gb = &t.Gradient[biasStart[l]], w = &Parameters[weightStart[l]] )
+			fixed ( float* x = t.Values[l + 1], ex = t.Errors[l + 1] )
 			{
-				if ( MatrixHardware.Available )
-					MatrixHardware.MultiplyAdd( outputs, inputs, count, ey, outputs, true, x, inputs, false, g, inputs );
-				else
-					MultiplyAdd( outputs, inputs, count, ey, 1, outputs, x, inputs, g, inputs );
-				for ( var n = 0; n < count; n++ )
-					AddScaled( gb, ey + n * outputs, 1f, outputs );
-
-				if ( l == 0 ) return;
-				new Span<float>( ex, count * inputs ).Clear();
-				if ( MatrixHardware.Available )
-					MatrixHardware.MultiplyAdd( count, inputs, outputs, ey, outputs, false, w, inputs, false, ex, inputs );
-				else
-					MultiplyAdd( count, inputs, outputs, ey, outputs, 1, w, inputs, ex, inputs );
-
 				var i = 0;
-				for ( ; i + 4 <= count * inputs; i += 4 )
+				for ( ; i + 4 <= count * to[l]; i += 4 )
 				{
 					var a = Vector128.Load( x + i );
 					(Vector128.Load( ex + i ) * (Vector128<float>.One - a * a)).Store( ex + i );
 				}
-				for ( ; i < count * inputs; i++ ) ex[i] *= 1f - x[i] * x[i];
+				for ( ; i < count * to[l]; i++ ) ex[i] *= 1f - x[i] * x[i];
 			}
+			Gather( l, t.Values[l], t.Errors[l + 1], t, count );
+			if ( l > 0 ) Back( l, t.Errors[l + 1], 0, t.Errors[l], 0, count );
+		}
+	}
+
+	// --- With a memory. Samples are in order of time: every player's first step, then every player's second ---
+
+	/// <summary>
+	/// Run several players through a stretch of time. Input holds each step for all of them before the next.
+	/// </summary>
+	/// <param name="start">What each player remembers at the start.</param>
+	/// <param name="fresh">For each sample, whether it's the start of a new round, with nothing remembered.</param>
+	public float[] Forward( Tape t, int players, int steps, float[] start, bool[] fresh )
+	{
+		int count = players * steps, seen = Sizes[^2], both = seen + Memory, gate = Layers - 2;
+		for ( var l = 0; l < gate; l++ )
+		{
+			Across( l, t.Values[l], 0, t.Values[l + 1], 0, count );
+			Tanh( t.Values[l + 1].AsSpan( 0, count * to[l] ) );
+		}
+
+		var hidden = t.Values[gate];
+		for ( var step = 0; step < steps; step++ )
+		{
+			for ( var p = 0; p < players; p++ )
+			{
+				var n = step * players + p;
+				Array.Copy( hidden, n * seen, t.Before, n * both, seen );
+				var remembered = t.Before.AsSpan( n * both + seen, Memory );
+				if ( fresh[n] ) remembered.Clear();
+				else (step == 0 ? start.AsSpan( p * Memory, Memory ) : t.Remembered.AsSpan( (n - players) * Memory, Memory )).CopyTo( remembered );
+			}
+			var first = step * players;
+			Across( gate, t.Before, first * both, t.Change, first * Memory * 2, players );
+			for ( var p = 0; p < players; p++ )
+			{
+				var n = first + p;
+				var change = t.Change.AsSpan( n * Memory * 2, Memory * 2 );
+				Tanh( change[Memory..] );
+				var old = t.Before.AsSpan( n * both + seen, Memory );
+				var now = t.Remembered.AsSpan( n * Memory, Memory );
+				for ( var i = 0; i < Memory; i++ )
+				{
+					change[i] = 1f / (1f + MathF.Exp( -change[i] ));
+					now[i] = old[i] + change[i] * (change[Memory + i] - old[i]);
+				}
+				Array.Copy( hidden, n * seen, t.After, n * both, seen );
+				now.CopyTo( t.After.AsSpan( n * both + seen, Memory ) );
+			}
+		}
+		Across( Layers - 1, t.After, 0, t.Output, 0, count );
+		return t.Output;
+	}
+
+	/// <summary>Add the gradients for the same stretch of time, working back from the end of it to the start.</summary>
+	public void Backward( Tape t, int players, int steps, bool[] fresh )
+	{
+		int count = players * steps, seen = Sizes[^2], both = seen + Memory, gate = Layers - 2;
+		Gather( Layers - 1, t.After, t.OutputError, t, count );
+		Back( Layers - 1, t.OutputError, 0, t.AfterError, 0, count );
+		for ( var i = 0; i < count * both; i++ ) t.AfterError[i] += t.AlsoWrong[i];
+		Array.Clear( t.AlsoWrong );
+		for ( var n = 0; n < count; n++ )
+			Array.Copy( t.AfterError, n * both + seen, t.RememberedError, n * Memory, Memory );
+
+		for ( var step = steps - 1; step >= 0; step-- )
+		{
+			var first = step * players;
+			for ( var n = first; n < first + players; n++ )
+			{
+				var error = t.RememberedError.AsSpan( n * Memory, Memory );
+				var change = t.Change.AsSpan( n * Memory * 2, Memory * 2 );
+				var wrong = t.ChangeError.AsSpan( n * Memory * 2, Memory * 2 );
+				var old = t.Before.AsSpan( n * both + seen, Memory );
+				for ( var i = 0; i < Memory; i++ )
+				{
+					float open = change[i], fresher = change[Memory + i];
+					wrong[i] = error[i] * (fresher - old[i]) * open * (1f - open);
+					wrong[Memory + i] = error[i] * open * (1f - fresher * fresher);
+				}
+			}
+			Back( gate, t.ChangeError, first * Memory * 2, t.BeforeError, first * both, players );
+			if ( step == 0 ) break;
+			for ( var n = first; n < first + players; n++ )
+			{
+				if ( fresh[n] ) continue;
+				for ( var i = 0; i < Memory; i++ )
+					t.RememberedError[(n - players) * Memory + i] += t.BeforeError[n * both + seen + i] + t.RememberedError[n * Memory + i] * (1f - t.Change[n * Memory * 2 + i]);
+			}
+		}
+		Gather( gate, t.Before, t.ChangeError, t, count );
+
+		var hidden = t.Errors[gate];
+		for ( var n = 0; n < count; n++ )
+			for ( var i = 0; i < seen; i++ )
+				hidden[n * seen + i] = t.BeforeError[n * both + i] + t.AfterError[n * both + i];
+		BackwardHidden( t, count, gate - 1 );
+	}
+
+	/// <summary>Put some samples through a layer, without squashing the result.</summary>
+	void Across( int l, float[] input, int inputStart, float[] output, int outputStart, int count )
+	{
+		int inputs = from[l], outputs = to[l];
+		for ( var n = 0; n < count; n++ )
+			Array.Copy( Parameters, biasStart[l], output, outputStart + n * outputs, outputs );
+		fixed ( float* x = &input[inputStart], w = &Parameters[weightStart[l]], sideways = &turned[weightStart[l]], y = &output[outputStart] )
+		{
+			if ( MatrixHardware.Available )
+				MatrixHardware.MultiplyAdd( count, outputs, inputs, x, inputs, false, w, inputs, true, y, outputs );
+			else
+				MultiplyAdd( count, outputs, inputs, x, inputs, 1, sideways, outputs, y, outputs );
+		}
+	}
+
+	/// <summary>Add up the gradient of a layer's weights, given what went in and how wrong what came out was.</summary>
+	void Gather( int l, float[] input, float[] error, Tape t, int count )
+	{
+		int inputs = from[l], outputs = to[l];
+		fixed ( float* x = input, ey = error, g = &t.Gradient[weightStart[l]], gb = &t.Gradient[biasStart[l]] )
+		{
+			if ( MatrixHardware.Available )
+				MatrixHardware.MultiplyAdd( outputs, inputs, count, ey, outputs, true, x, inputs, false, g, inputs );
+			else
+				MultiplyAdd( outputs, inputs, count, ey, 1, outputs, x, inputs, g, inputs );
+			for ( var n = 0; n < count; n++ )
+				AddScaled( gb, ey + n * outputs, 1f, outputs );
+		}
+	}
+
+	/// <summary>Work out how wrong a layer's inputs were from how wrong its outputs were.</summary>
+	void Back( int l, float[] error, int errorStart, float[] inputError, int inputStart, int count )
+	{
+		int inputs = from[l], outputs = to[l];
+		Array.Clear( inputError, inputStart, count * inputs );
+		fixed ( float* ey = &error[errorStart], ex = &inputError[inputStart], w = &Parameters[weightStart[l]] )
+		{
+			if ( MatrixHardware.Available )
+				MatrixHardware.MultiplyAdd( count, inputs, outputs, ey, outputs, false, w, inputs, false, ex, inputs );
+			else
+				MultiplyAdd( count, inputs, outputs, ey, outputs, 1, w, inputs, ex, inputs );
 		}
 	}
 

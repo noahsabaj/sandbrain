@@ -71,14 +71,24 @@ public sealed partial class Ppo
 
 	public int[] PolicySizes { get; }
 
+	/// <summary>How many numbers the players can remember from one decision to the next.</summary>
+	public int Memory { get; }
+
 	readonly int inputs, actions;
 	readonly int[] groups, groupStart;
 	readonly Network policy, value;
 	Rng rng;
 
 	/// <param name="groups">How many options each decision has, for each decision made at once.</param>
-	public Ppo( int inputs, int[] groups, int[] hidden, ulong seed )
+	/// <param name="habits">How likely each option is before anything's been learned, group after group. Equal if it's null.</param>
+	/// <param name="foresee">Have them learn to predict what they'll see next, which teaches their memory what's worth keeping.</param>
+	/// <param name="wonders">How many things they're to work out that they can't see. See <see cref="Fragment.Wondered"/>.</param>
+	/// <param name="memory">How many numbers they can remember. It works with <see cref="Study"/>, but not with <see cref="Run"/>.</param>
+	public Ppo( int inputs, int[] groups, int[] hidden, ulong seed, float[] habits = null, int memory = 0, bool foresee = false, int wonders = 0 )
 	{
+		(Memory, Wonders) = (memory, wonders);
+		if ( (foresee || wonders > 0) && memory == 0 )
+			throw new ArgumentException( "Only players with a memory can look ahead" );
 		this.inputs = inputs;
 		this.groups = groups;
 		groupStart = new int[groups.Length];
@@ -87,8 +97,20 @@ public sealed partial class Ppo
 		actions = groups.Sum();
 		rng = new Rng( seed );
 		PolicySizes = [inputs, .. hidden, actions];
-		policy = new Network( PolicySizes, ref rng, 0.01f );
-		value = new Network( [inputs, .. hidden, 1], ref rng, 1f );
+		policy = new Network( PolicySizes, ref rng, 0.01f, memory );
+		// How good things are is judged from what they remember as well as what they see
+		value = new Network( [inputs + memory, .. hidden, 1], ref rng, 1f );
+		if ( foresee || wonders > 0 )
+			foresight = new Network( ForesightSizes = [hidden[^1] + memory + actions, hidden[0], inputs + wonders], ref rng, 0.1f );
+
+		// The last numbers in the network are the last layer's biases, one for each option
+		if ( habits is null )
+			return;
+		if ( habits.Length != actions )
+			throw new ArgumentException( $"There are {actions} options but {habits.Length} habits" );
+		for ( var a = 0; a < actions; a++ )
+			policy.Parameters[^(actions - a)] = MathF.Log( MathF.Max( habits[a], 1e-4f ) );
+		policy.Changed();
 	}
 
 	/// <summary>The network that plays, ready for NeuralNet.</summary>
@@ -114,8 +136,8 @@ public sealed partial class Ppo
 	sealed class Worker
 	{
 		public Rng Rng;
-		public Network.Tape Policy, Value;
-		public double ValueLoss, Entropy, Reward;
+		public Network.Tape Policy, Value, Foresight;
+		public double ValueLoss, Entropy, Reward, Missed, Changed, WonderMissed, WonderSpread;
 		public int Count, Rounds;
 		public readonly int[] Batch = new int[BlockSize];
 	}
@@ -123,6 +145,8 @@ public sealed partial class Ppo
 	/// <summary>Train for a while. Can be called again to carry on, with the same worlds or changed ones.</summary>
 	public void Run( IWorld[] worlds, PpoSettings s, Action<PpoProgress> report )
 	{
+		if ( Memory > 0 )
+			throw new NotSupportedException( "Players with a memory have to learn with Study" );
 		if ( s.BatchSize % BlockSize != 0 )
 			throw new ArgumentException( $"The batch size must be a multiple of {BlockSize}" );
 
@@ -243,7 +267,9 @@ public sealed partial class Ppo
 	{
 		public readonly Worker[] Workers;
 		public readonly Network.Tape[] PolicyTapes, ValueTapes;
-		public readonly double[] PolicyLengths, ValueLengths;
+
+		/// <summary>Each network, with every worker's tape for it and how fast it learns.</summary>
+		public readonly (Network Net, Network.Tape[] Tapes, double[] Lengths, float Pace)[] Nets;
 
 		public Team( Ppo ppo, int size )
 		{
@@ -251,13 +277,14 @@ public sealed partial class Ppo
 			Workers = Enumerable.Range( 0, size ).Select( w => new Worker
 			{
 				Rng = new Rng( seed + (ulong)w ),
-				Policy = new Network.Tape( ppo.policy, BlockSize ),
-				Value = new Network.Tape( ppo.value, BlockSize )
+				Policy = new Network.Tape( ppo.policy, ppo.Memory > 0 ? TogetherSize : BlockSize ),
+				Value = new Network.Tape( ppo.value, ppo.Memory > 0 ? TogetherSize : BlockSize ),
+				Foresight = ppo.foresight is null ? null : new Network.Tape( ppo.foresight, TogetherSize )
 			} ).ToArray();
 			PolicyTapes = Workers.Select( x => x.Policy ).ToArray();
 			ValueTapes = Workers.Select( x => x.Value ).ToArray();
-			PolicyLengths = new double[ppo.policy.Slices];
-			ValueLengths = new double[ppo.value.Slices];
+			Nets = [(ppo.policy, PolicyTapes, new double[ppo.policy.Slices], 1f), (ppo.value, ValueTapes, new double[ppo.value.Slices], 2f)];
+			if ( ppo.foresight is { } f ) Nets = [.. Nets, (f, Workers.Select( x => x.Foresight ).ToArray(), new double[f.Slices], 2f)];
 		}
 	}
 
@@ -284,22 +311,36 @@ public sealed partial class Ppo
 			{
 				var from = start;
 				crew.Run( s.BatchSize / BlockSize, ( w, block ) => Learn( team.Workers[w], all, order.AsSpan( from + block * BlockSize, BlockSize ), s.BatchSize, average, deviation, exploration ) );
-				crew.Run( policy.Slices + value.Slices, ( _, n ) =>
-				{
-					if ( n < policy.Slices ) team.PolicyLengths[n] = policy.SumSlice( team.PolicyTapes, n );
-					else team.ValueLengths[n - policy.Slices] = value.SumSlice( team.ValueTapes, n - policy.Slices );
-				} );
-				double policyLength = team.PolicyLengths.Sum(), valueLength = team.ValueLengths.Sum();
-				policy.BeginStep(); value.BeginStep();
-				crew.Run( policy.Slices + value.Slices, ( _, n ) =>
-				{
-					if ( n < policy.Slices ) policy.StepSlice( team.PolicyTapes, n, rate, policyLength, 0.5f );
-					else value.StepSlice( team.ValueTapes, n - policy.Slices, rate * 2f, valueLength, 0.5f );
-				} );
-				policy.Changed(); value.Changed();
+				Step( crew, team, rate );
 			}
 		}
 		return count;
+	}
+
+	/// <summary>Change the networks by what every worker has found.</summary>
+	void Step( Crew crew, Team team, float rate )
+	{
+		// Every slice of every network is a job of its own
+		(int Net, int Slice) Find( int n )
+		{
+			var net = 0;
+			while ( n >= team.Nets[net].Net.Slices ) n -= team.Nets[net++].Net.Slices;
+			return (net, n);
+		}
+		var slices = team.Nets.Sum( x => x.Net.Slices );
+		crew.Run( slices, ( _, n ) =>
+		{
+			var (net, slice) = Find( n );
+			team.Nets[net].Lengths[slice] = team.Nets[net].Net.SumSlice( team.Nets[net].Tapes, slice );
+		} );
+		var lengths = team.Nets.Select( x => x.Lengths.Sum() ).ToArray();
+		foreach ( var x in team.Nets ) x.Net.BeginStep();
+		crew.Run( slices, ( _, n ) =>
+		{
+			var (net, slice) = Find( n );
+			team.Nets[net].Net.StepSlice( team.Nets[net].Tapes, slice, rate * team.Nets[net].Pace, lengths[net], 0.5f );
+		} );
+		foreach ( var x in team.Nets ) x.Net.Changed();
 	}
 
 	// Work backwards through one place's decisions to see how much better each went than expected
@@ -323,16 +364,31 @@ public sealed partial class Ppo
 			Array.Copy( all.Seen, (long)block[n] * inputs, k.Policy.Input, n * inputs, inputs );
 		Array.Copy( k.Policy.Input, k.Value.Input, block.Length * inputs );
 
-		var scores = policy.Forward( k.Policy, block.Length );
-		var worth = value.Forward( k.Value, block.Length );
+		policy.Forward( k.Policy, block.Length );
+		value.Forward( k.Value, block.Length );
+		Correct( k, all, block, 1f / batchSize, average, deviation, exploration );
+		policy.Backward( k.Policy, block.Length );
+		value.Backward( k.Value, block.Length );
+	}
+
+	/// <summary>Work out how each score and each guess of how good things were should have been different. -1 in the block means nothing's there.</summary>
+	void Correct( Worker k, Experience all, ReadOnlySpan<int> block, float scale, float average, float deviation, float exploration )
+	{
+		var (scores, worth) = (k.Policy.Output, k.Value.Output);
 		Span<float> p = stackalloc float[actions];
 		Span<float> totals = stackalloc float[groups.Length];
 		Span<float> entropies = stackalloc float[groups.Length];
-		var scale = 1f / batchSize;
 
 		for ( var n = 0; n < block.Length; n++ )
 		{
 			var i = block[n];
+			if ( i < 0 )
+			{
+				k.Policy.OutputError.AsSpan( n * actions, actions ).Clear();
+				k.Value.OutputError[n] = 0f;
+				continue;
+			}
+			k.Count++;
 			var mine = scores.AsSpan( n * actions, actions );
 			var error = k.Policy.OutputError.AsSpan( n * actions, actions );
 			var now = 0f;
@@ -367,10 +423,6 @@ public sealed partial class Ppo
 			k.Value.OutputError[n] = difference * scale;
 			k.ValueLoss += difference * difference;
 		}
-
-		k.Count += block.Length;
-		policy.Backward( k.Policy, block.Length );
-		value.Backward( k.Value, block.Length );
 	}
 
 	/// <summary>Turn scores into chances. Returns the log of their total, so log chance = score - total.</summary>

@@ -26,6 +26,8 @@ public sealed class NetTrainer
 
 	public NetTrainer( NeuralNet net )
 	{
+		if ( net.Memory > 0 )
+			throw new ArgumentException( "This can't teach a network with a memory. LifeLearner can" );
 		this.net = net;
 		errors = new Float4[net.Layers + 1][];
 		for ( var layer = 0; layer <= net.Layers; layer++ )

@@ -14,6 +14,15 @@ public sealed class Fragment
 
 	/// <summary>What they saw after the last decision, to judge how things stood when it was cut off.</summary>
 	public float[] After;
+
+	/// <summary>What they remembered before the first decision, if they have a memory. Null for nothing.</summary>
+	public float[] Remembered;
+
+	/// <summary>
+	/// The truth, at each decision, about things they couldn't see but should be trying to work out. It's only for
+	/// learning from, so knowing it isn't cheating: they never get to see it, only how good their guess was.
+	/// </summary>
+	public float[] Wondered;
 }
 
 /// <summary>Works out the usual size of each number a player sees, so games don't have to.</summary>
@@ -86,6 +95,7 @@ public sealed partial class Ppo
 			studied = new Experience( size, inputs, groups.Length );
 		var all = studied;
 		Array.Clear( all.Used );
+		if ( recalled.Length < size * Memory ) recalled = new float[size * Memory];
 
 		foreach ( var f in fragments )
 		{
@@ -110,6 +120,12 @@ public sealed partial class Ppo
 				all.LogChances[start + i] = f.LogChances[i];
 			}
 
+			if ( Memory > 0 )
+			{
+				Recall( studyTeam.Workers[w], f, start, all, middle, spread, s.Patience );
+				return;
+			}
+
 			// How good each moment was, as far as we can tell
 			for ( var i = 0; i < f.Steps; i += BlockSize )
 			{
@@ -126,9 +142,16 @@ public sealed partial class Ppo
 			Estimate( all, start, f.Steps, next, s.Patience );
 		} );
 
-		foreach ( var k in studyTeam.Workers ) (k.Entropy, k.ValueLoss, k.Count) = (0, 0, 0);
+		foreach ( var k in studyTeam.Workers ) (k.Entropy, k.ValueLoss, k.Count, k.Missed, k.Changed, k.WonderMissed, k.WonderSpread) = (0, 0, 0, 0, 0, 0, 0);
 		var fade = s.Fade ? progress : 0f;
-		Improve( studyCrew, studyTeam, all, size, s, s.Rate * MathF.Max( 0.05f, 1f - fade ), s.Exploration * MathF.Max( 0.1f, 1f - fade ) );
+		var (rate, exploration) = (s.Rate * MathF.Max( 0.05f, 1f - fade ), s.Exploration * MathF.Max( 0.1f, 1f - fade ));
+		if ( Memory > 0 ) ImproveTogether( studyCrew, studyTeam, all, fragments, starts, middle, spread, size, s, rate, exploration );
+		else Improve( studyCrew, studyTeam, all, size, s, rate, exploration );
+		if ( foresight is not null )
+		{
+			Foresees = 1 - studyTeam.Workers.Sum( k => k.Missed ) / Math.Max( 1e-9, studyTeam.Workers.Sum( k => k.Changed ) );
+			Guesses = 1 - studyTeam.Workers.Sum( k => k.WonderMissed ) / Math.Max( 1e-9, studyTeam.Workers.Sum( k => k.WonderSpread ) );
+		}
 		if ( !policy.Parameters.All( float.IsFinite ) )
 			throw new Exception( "Training broke down: the network's weights are no longer numbers. Try a lower rate." );
 		return studyTeam.Workers.Sum( k => k.Entropy ) / Math.Max( 1, studyTeam.Workers.Sum( k => (double)k.Count ) );
@@ -138,5 +161,5 @@ public sealed partial class Ppo
 	public (float[] Middle, float[] Spread) InputScale => scaling is null ? (new float[inputs], Enumerable.Repeat( 1f, inputs ).ToArray()) : (scaling.Middle, scaling.Spread);
 
 	/// <summary>The network that plays, ready to be given what players see just as it is. Use this after <see cref="Study"/>.</summary>
-	public NeuralNet PolicyForGame() => new NeuralNet( PolicySizes, Policy ).TakeUnscaled( InputScale.Middle, InputScale.Spread );
+	public NeuralNet PolicyForGame() => new NeuralNet( PolicySizes, Policy, Memory ).TakeUnscaled( InputScale.Middle, InputScale.Spread );
 }

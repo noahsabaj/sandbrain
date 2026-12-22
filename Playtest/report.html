@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playtest</title>
+<style>
+:root { --page:#f6f6f4; --card:#fff; --ink:#1c1e21; --quiet:#686d74; --line:#dddfe1; --bad:#c2321d; --look:#a86400; --lost:#5c6570; --floor:#e3e6e8; --low:#cfe3ec; --high:#0b5c7d; --shut:#a9aeb4; --never:#eba596; color-scheme:light dark }
+@media (prefers-color-scheme:dark) { :root { --page:#15171a; --card:#1e2125; --ink:#e9eaec; --quiet:#9aa0a8; --line:#33383e; --bad:#ff7a63; --look:#eeb04e; --lost:#a3acb7; --floor:#2a2e33; --low:#1f3f4d; --high:#7fd3f2; --shut:#5b6168; --never:#8a4336 } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.5 system-ui, sans-serif }
+header, main { max-width:1320px; margin:0 auto; padding:0 24px }
+header { padding-top:28px }
+h1 { font-size:26px; line-height:1.2; margin:0 }
+header p { color:var(--quiet); margin:6px 0 20px; max-width:75ch }
+main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:24px; align-items:start; padding-bottom:48px }
+@media (max-width:900px) { main { grid-template-columns:minmax(0,1fr) } .map { position:static !important; order:-1 } }
+h2 { font-size:16px; margin:26px 0 10px } h2:first-child { margin-top:0 }
+button { font:inherit; color:inherit }
+.find { display:block; width:100%; text-align:left; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:8px }
+button.find { cursor:pointer } button.find:hover { border-color:var(--quiet) }
+.find.on { border-color:var(--ink); box-shadow:0 0 0 1px var(--ink) }
+.find b { display:flex; gap:9px; font-weight:600; overflow-wrap:anywhere }
+.find span.text { display:block; color:var(--quiet); margin-top:3px }
+.n { flex:none; min-width:22px; height:22px; padding:0 5px; border-radius:11px; color:var(--card); font-size:12px; line-height:22px; text-align:center }
+.Broken .n { background:var(--bad) } .Look .n { background:var(--look) } .Never .n { background:var(--lost) }
+pre { margin:8px 0 0; padding:8px 10px; background:var(--page); border-radius:5px; font:12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; overflow-wrap:anywhere }
+.map { position:sticky; top:16px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px }
+canvas { display:block; width:100%; cursor:crosshair }
+.key { display:flex; flex-wrap:wrap; gap:4px 18px; color:var(--quiet); font-size:13px; margin-top:10px }
+.key i { display:inline-block; width:12px; height:12px; border-radius:2px; margin-right:6px; vertical-align:-1px }
+.floors { display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap } .floors:empty { display:none }
+.floors button { background:none; border:1px solid var(--line); border-radius:6px; padding:3px 10px; cursor:pointer } .floors .on { background:var(--ink); color:var(--card); border-color:var(--ink) }
+#where { color:var(--quiet); font-size:13px; min-height:20px; font-variant-numeric:tabular-nums }
+.reach { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 14px; margin-bottom:8px }
+.reach summary { cursor:pointer; padding:6px 0; font-weight:600; overflow-wrap:anywhere }
+.reach table { width:100%; border-collapse:collapse } .reach td { padding:4px 0; vertical-align:middle; overflow-wrap:anywhere }
+.reach td:nth-child(2) { width:32% } .reach td:nth-child(3), .reach td:nth-child(4) { width:62px; text-align:right; color:var(--quiet); font-variant-numeric:tabular-nums; font-size:13px }
+.bar { height:8px; border-radius:4px; background:var(--floor); margin-left:12px } .bar i { display:block; height:100%; border-radius:4px; background:var(--high) }
+.hint { color:var(--quiet); font-size:13px; margin:-6px 0 10px }
+</style>
+<header><h1 id="title"></h1><p id="about"></p></header>
+<main><div id="left"></div>
+<div class="map"><div class="floors" id="floors"></div><canvas id="map"></canvas><div id="where"></div>
+<div class="key"><span><i style="background:var(--low)"></i>Reached in a few plays</span><span><i style="background:var(--high)"></i>Reached in most</span><span><i style="background:var(--never)"></i>Never reached</span><span><i style="background:var(--shut)"></i>No way in</span></div></div></main>
+<script>
+const D = /*DATA*/null;
+const $ = id => document.getElementById(id), make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+document.title = `${D.title} playtest`;
+$('title').textContent = `${D.title}: playtest`;
+const been = D.spots.filter(s => s[3] > 0).length, part = been === D.spots.length ? 'all' : Math.min(99, Math.round(100 * been / Math.max(1, D.spots.length))) + '%';
+$('about').textContent = `${D.plays.toLocaleString()} plays of ${D.scene}, which is ${D.hours} hours of game time, in ${D.minutes} minutes. The players reached ${part} of the floor they could have.`;
+
+// Findings
+const left = $('left'), cards = [];
+let picked = -1;
+const intro = { 'Broken': 'Broken', 'Look at': 'Worth a look', 'Never found': 'Never found' };
+let level = '';
+D.findings.forEach((f, i) => {
+  if (f.level !== level) left.append(make('h2', '', intro[level = f.level]));
+  const c = make(f.where ? 'button' : 'div', `find ${f.level.split(' ')[0]}`), b = make('b');
+  b.append(make('span', 'n', i + 1), make('span', '', f.title));
+  c.append(b, make('span', 'text', f.text));
+  if (f.lines.length) c.append(make('pre', '', f.lines.join('\n')));
+  if (f.where) c.onclick = () => pick(i === picked ? -1 : i);
+  cards.push(c); left.append(c);
+});
+if (!D.findings.length) left.append(make('h2', '', 'Nothing wrong was found'));
+
+// How far plays get
+const groups = new Map();
+for (const r of D.reached) {
+  const at = r.what.indexOf(' = '), name = r.what.slice(0, at);
+  if (!groups.has(name)) groups.set(name, []);
+  groups.get(name).push({ ...r, value: r.what.slice(at + 3) });
+}
+if (groups.size) {
+  left.append(make('h2', '', 'How far plays get'), make('p', 'hint', 'How many plays saw each thing happen, and how far in it usually came.'));
+  // States first, then numbers, switches, and whatever it said on screen
+  const kind = v => v[0] === '"' ? 3 : v === 'true' || v === 'false' ? 2 : /^(about |-?\d)/.test(v) ? 1 : 0, words = g => kind(g[1][0].value);
+  [...groups].filter(g => g[1].length > 0).sort((a, b) => words(a) - words(b) || b[1].length - a[1].length).forEach(([name, rows], i) => {
+    const d = make('details', 'reach'), t = make('table');
+    d.open = i < 3;
+    d.append(make('summary', '', name), t);
+    rows.slice(0, 30).forEach(r => {
+      const tr = make('tr'), bar = make('div', 'bar'), fill = make('i'), td = make('td');
+      fill.style.width = Math.max(1, r.share * 100) + '%'; bar.append(fill); td.append(bar);
+      tr.append(make('td', '', r.value), td, make('td', '', r.share < .01 ? '<1%' : Math.round(r.share * 100) + '%'), make('td', '', r.usual >= 60 ? `${Math.floor(r.usual / 60)}m ${r.usual % 60}s` : r.usual + 's'));
+      t.append(tr);
+    });
+    left.append(d);
+  });
+}
+
+// The map. Storeys are split where there's a clear gap between floor heights
+const heights = [...new Set(D.spots.concat(D.closed).map(s => Math.round(s[2] / 8) * 8))].sort((a, b) => a - b), floors = [];
+for (const z of heights) { const f = floors.at(-1); if (f && z - f[1] < 90) f[1] = z; else floors.push([z, z]); }
+const on = (z, f) => z >= f[0] - 45 && z <= f[1] + 45;
+let floor = 0;
+if (D.start) floor = Math.max(0, floors.findIndex(f => on(D.start[2], f)));
+const all = D.spots.concat(D.closed, D.findings.filter(f => f.where).map(f => f.where));
+const lo = [0, 1].map(i => Math.min(...all.map(s => s[i])) - 60), hi = [0, 1].map(i => Math.max(...all.map(s => s[i])) + 60);
+const canvas = $('map'), g = canvas.getContext('2d');
+let scale = 1;
+const X = x => (x - lo[0]) * scale, Y = y => (hi[1] - y) * scale, css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const mix = (a, b, t) => `color-mix(in oklab, ${b} ${Math.round(t * 100)}%, ${a})`;
+
+function draw() {
+  const wide = canvas.parentElement.clientWidth - 28, ratio = devicePixelRatio || 1;
+  scale = Math.min(wide / (hi[0] - lo[0]), innerHeight * .74 / (hi[1] - lo[1]));
+  const w = (hi[0] - lo[0]) * scale, h = (hi[1] - lo[1]) * scale;
+  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const size = Math.max(1.5, D.cell * scale), f = floors[floor] || [0, 0], [low, high, never, shut] = ['--low', '--high', '--never', '--shut'].map(css);
+  const cell = (s, colour) => { g.fillStyle = colour; g.fillRect(X(Math.floor(s[0] / D.cell) * D.cell), Y((Math.floor(s[1] / D.cell) + 1) * D.cell), size + .4, size + .4); };
+  D.closed.filter(s => on(s[2], f)).forEach(s => cell(s, shut));
+  D.spots.filter(s => on(s[2], f)).sort((a, b) => a[2] - b[2]).forEach(s => cell(s, s[3] ? mix(low, high, Math.sqrt(s[3] / D.plays)) : never));
+  if (D.start && on(D.start[2], f)) { g.strokeStyle = css('--ink'); g.lineWidth = 2; g.beginPath(); g.arc(X(D.start[0]), Y(D.start[1]), 6, 0, 7); g.stroke(); g.fillStyle = css('--ink'); g.font = '12px system-ui'; g.fillText('Start', X(D.start[0]) + 10, Y(D.start[1]) + 4); }
+  const chosen = D.findings[picked];
+  if (chosen?.trails) { g.strokeStyle = css('--ink'); g.lineWidth = 1.5; g.globalAlpha = .7; for (const t of chosen.trails) { g.beginPath(); t.forEach((p, i) => i && Math.hypot(p[0] - t[i - 1][0], p[1] - t[i - 1][1]) < 400 ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke(); } g.globalAlpha = 1; }
+  D.findings.forEach((n, i) => {
+    if (!n.where || !on(n.where[2], f)) return;
+    const [x, y] = [X(n.where[0]), Y(n.where[1])], r = i === picked ? 14 : 10;
+    g.fillStyle = css(n.level === 'Broken' ? '--bad' : n.level === 'Look at' ? '--look' : '--lost');
+    g.strokeStyle = css('--card'); g.lineWidth = 2; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.stroke();
+    g.fillStyle = css('--card'); g.font = `600 ${i === picked ? 13 : 11}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(i + 1, x, y + .5); g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+  });
+  [...$('floors').children].forEach((b, i) => b.classList.toggle('on', i === floor));
+}
+function pick(i) {
+  picked = i;
+  cards.forEach((c, n) => c.classList.toggle('on', n === i));
+  if (i >= 0) { const n = floors.findIndex(f => on(D.findings[i].where[2], f)); if (n >= 0) floor = n; }
+  draw();
+}
+if (floors.length > 1) floors.forEach((f, i) => { const b = make('button', '', `Height ${f[0]}${f[1] > f[0] ? ` to ${f[1]}` : ''}`); b.onclick = () => { floor = i; draw(); }; $('floors').append(b); });
+canvas.onmousemove = e => {
+  const r = canvas.getBoundingClientRect(), x = (e.clientX - r.left) / scale + lo[0], y = hi[1] - (e.clientY - r.top) / scale;
+  const s = D.spots.find(s => on(s[2], floors[floor]) && Math.floor(s[0] / D.cell) === Math.floor(x / D.cell) && Math.floor(s[1] / D.cell) === Math.floor(y / D.cell));
+  $('where').textContent = `${Math.round(x)}, ${Math.round(y)}` + (s ? `, ${s[2]}: ${s[3] ? `${s[3].toLocaleString()} of ${D.plays.toLocaleString()} plays, ${s[4].toLocaleString()} seconds in all` : 'never reached'}` : '');
+};
+canvas.onclick = e => {
+  const r = canvas.getBoundingClientRect(), n = D.findings.findIndex(f => f.where && on(f.where[2], floors[floor]) && Math.hypot(X(f.where[0]) - e.clientX + r.left, Y(f.where[1]) - e.clientY + r.top) < 14);
+  if (n >= 0) { pick(n); cards[n].scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+};
+addEventListener('resize', draw); matchMedia('(prefers-color-scheme:dark)').addEventListener('change', draw);
+draw();
+</script>
+</html>
