@@ -45,7 +45,7 @@ s&box no longer supports library projects, so the runtime is copied into each ga
     ./install.sh ../my_game
 
 That puts it in `my_game/Code/Sandbrain`. Run it again to update. On Windows, copy the files in
-`Runtime/` there yourself.
+`Runtime/` there yourself, along with `LICENSE`.
 
 To play with a network you trained outside the game:
 
@@ -80,3 +80,7 @@ To learn from the player as they play:
 
 They check the fast code against simple versions of the same thing. Set `SANDBRAIN_PLAIN=1` to test the
 version other computers use.
+
+## Licence
+
+[MIT](LICENSE). Use it in anything, including games you sell, and keep the copyright notice.
