@@ -1,0 +1,171 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using Sandbrain;
+
+var failed = false;
+void Check( string name, bool ok, string detail ) { failed |= !ok; Console.WriteLine( $"{(ok ? "ok  " : "FAIL")} {name}: {detail}" ); }
+
+var random = new Random( 4 );
+var sizes = new[] { 50, 33, 17, 11 };
+var net = new NeuralNet( sizes, 3 );
+var p = net.GetParameters();
+for ( var i = 0; i < p.Length; i++ ) p[i] += (random.NextSingle() - 0.5f) * 0.3f;
+net.SetParameters( p );
+
+// Against the simplest possible version
+float[] Simple( float[] w, float[] x )
+{
+	var read = 0;
+	for ( var l = 0; l < sizes.Length - 1; l++ )
+	{
+		var y = new float[sizes[l + 1]];
+		for ( var o = 0; o < y.Length; o++ ) for ( var i = 0; i < x.Length; i++ ) y[o] += w[read++] * x[i];
+		for ( var o = 0; o < y.Length; o++ ) y[o] += w[read++];
+		x = l == sizes.Length - 2 ? y : y.Select( MathF.Tanh ).ToArray();
+	}
+	return x;
+}
+var worst = 0f;
+for ( var t = 0; t < 50; t++ )
+{
+	for ( var i = 0; i < sizes[0]; i++ ) net.Input[i] = random.Next( 3 ) == 0 ? 0f : random.NextSingle() * 2f - 1f;
+	var want = Simple( p, net.Input.ToArray() );
+	var got = net.Think();
+	for ( var o = 0; o < want.Length; o++ ) worst = MathF.Max( worst, MathF.Abs( want[o] - got[o] ) );
+}
+Check( "thinking matches a simple version", worst < 1e-5f, $"largest difference {worst:0.0e+0}" );
+
+for ( var i = 0; i < sizes[0]; i++ ) net.Input[i] = random.NextSingle() * 20000f - 10000f;
+Check( "huge inputs don't overflow", net.Think().All( float.IsFinite ), "all outputs are numbers" );
+
+// The learning direction, against slopes measured by nudging each weight. One Adam step moves every
+// weight by about the rate, against its slope, so signs are what can be compared from outside.
+{
+	var x = Enumerable.Range( 0, sizes[0] ).Select( _ => random.NextSingle() * 2f - 1f ).ToArray();
+	double Loss( float[] w ) { var y = Simple( w, x ); double max = y.Max(), sum = y.Sum( v => Math.Exp( v - max ) ); return -(y[6] - max - Math.Log( sum )); }
+	var copy = net.Copy(); var before = copy.GetParameters();
+	var trainer = new NetTrainer( copy ) { Rate = 1e-3f };
+	x.CopyTo( copy.Input, 0 ); copy.Think(); trainer.LearnChoice( 0, 11, 6 ); trainer.Step();
+	var after = copy.GetParameters(); int right = 0, total = 0;
+	for ( var i = 0; i < before.Length; i += 3 )
+	{
+		var w = before.ToArray(); w[i] += 0.01f; var up = Loss( w ); w[i] -= 0.02f; var down = Loss( w );
+		var slope = (up - down) / 0.02;
+		if ( Math.Abs( slope ) < 2e-3 ) continue;
+		total++; if ( Math.Sign( slope ) == -Math.Sign( after[i] - before[i] ) ) right++;
+	}
+	Check( "learning goes downhill on every weight", right == total && total > 200, $"{right} of {total}" );
+}
+
+{
+	var text = net.Save( out var scale ); var loaded = NeuralNet.Load( sizes, scale, text ).GetParameters();
+	var off = p.Zip( loaded, ( a, b ) => MathF.Abs( a - b ) ).Max();
+	Check( "saving and loading", off <= scale, $"{text.Length / 1024f:0.0} KB of text, largest change {off:0.0e+0}" );
+}
+
+// Can it pick up a habit from a few examples, then change its mind?
+{
+	var live = new LiveClassifier( new NeuralNet( new[] { 12, 32, 8 }, 9 ) ) { Rate = 0.01f };
+	var x = new float[12]; var chances = new float[8];
+	float Teach( int[] habit, int examples )
+	{
+		for ( var e = 0; e < examples; e++ )
+		{
+			var room = random.Next( 4 ); Array.Clear( x ); x[room] = 1f; for ( var i = 4; i < 12; i++ ) x[i] = random.NextSingle() * 0.3f;
+			live.Remember( x, habit[room] ); live.Practise( 4 );
+		}
+		var sure = 0f;
+		for ( var room = 0; room < 4; room++ ) { Array.Clear( x ); x[room] = 1f; live.Predict( x, chances ); sure += chances[habit[room]] / 4f; }
+		return sure;
+	}
+	var first = Teach( [3, 1, 7, 0], 20 ); var second = Teach( [5, 1, 2, 6], 25 );
+	Check( "learns a habit from 20 examples", first > 0.7f, $"{first:P0} sure" );
+	Check( "changes its mind after 25 more", second > 0.6f, $"{second:P0} sure" );
+}
+
+{
+	// Someone who usually goes left when it's dark, and one time in five stops to look about
+	var copycat = new LiveImitator( 3, [3, 2], 24 ); var x = new float[3]; var did = new byte[2];
+	for ( var i = 0; i < 1500; i++ )
+	{
+		x[0] = random.Next( 2 ); x[1] = random.NextSingle(); x[2] = 1f;
+		did[0] = (byte)(x[0] > 0.5f ? (random.NextSingle() < 0.8f ? 0 : 2) : 1); did[1] = (byte)(random.NextSingle() < 0.2f ? 1 : 0);
+		copycat.Watch( x, did ); copycat.Practise();
+	}
+	int lefts = 0, looks = 0; x[0] = 1f;
+	for ( var i = 0; i < 4000; i++ ) { x[1] = random.NextSingle(); copycat.Imitate( x, did ); if ( did[0] == 0 ) lefts++; if ( did[1] == 1 ) looks++; }
+	Check( "imitates someone, quirks and all", Math.Abs( lefts / 4000.0 - 0.8 ) < 0.08 && Math.Abs( looks / 4000.0 - 0.2 ) < 0.07, $"goes left {lefts / 40.0:0}% (they do 80%), looks about {looks / 40.0:0}% (they do 20%)" );
+}
+
+{
+	// The trainer's fast network against the game's own, and its gradients against measured slopes
+	var rng = new Rng( 5 ); var fast = new Network( sizes, ref rng, 1f ); var tape = new Network.Tape( fast, 37 );
+	for ( var i = 0; i < tape.Input.Length; i++ ) tape.Input[i] = rng.Range( -1f, 1f );
+	var output = fast.Forward( tape, 37 ).ToArray(); var plain = new NeuralNet( sizes, fast.Parameters ); var apart = 0f;
+	for ( var n = 0; n < 37; n++ )
+	{
+		Array.Copy( tape.Input, n * sizes[0], plain.Input, 0, sizes[0] ); var y = plain.Think();
+		for ( var o = 0; o < sizes[^1]; o++ ) apart = MathF.Max( apart, MathF.Abs( y[o] - output[n * sizes[^1] + o] ) );
+	}
+	Check( "the trainer's network matches the game's", apart < 1e-5f, $"largest difference {apart:0.0e+0}" );
+	var want = output.Select( _ => rng.Range( -1f, 1f ) ).ToArray();
+	double Loss() { fast.Changed(); var y = fast.Forward( tape, 37 ); double sum = 0; for ( var i = 0; i < want.Length; i++ ) sum += 0.5 * (y[i] - (double)want[i]) * (y[i] - (double)want[i]); return sum; }
+	for ( var i = 0; i < want.Length; i++ ) tape.OutputError[i] = output[i] - want[i];
+	fast.Backward( tape, 37 ); double wrong = 0, all = 0;
+	for ( var c = 0; c < 300; c++ )
+	{
+		var i = rng.Int( fast.Parameters.Length ); var was = fast.Parameters[i];
+		fast.Parameters[i] = was + 0.004f; var up = Loss(); fast.Parameters[i] = was - 0.004f; var down = Loss(); fast.Parameters[i] = was;
+		var slope = (up - down) / 0.008; wrong += (slope - tape.Gradient[i]) * (slope - tape.Gradient[i]); all += slope * slope;
+	}
+	Check( "its gradients are right", Math.Sqrt( wrong / all ) < 0.005, $"{Math.Sqrt( wrong / all ):P3} off" );
+}
+
+{
+	// Walk along a corridor to the end that's lit, and press the button of the matching colour there
+	var ppo = new Ppo( 4, [3, 2], [32, 32], 1 );
+	var last = 0.0;
+	ppo.Run( Enumerable.Range( 0, 256 ).Select( i => (IWorld)new Corridor( i ) ).ToArray(), new PpoSettings { Seconds = 6, ReportEvery = 1, Rate = 0.002f, Patience = 0.97f }, p => last = p.AverageReward );
+	Check( "the trainer solves a small game", last > 0.9, $"average score {last:0.00} of about 0.95" );
+	var played = new NeuralNet( ppo.PolicySizes, ppo.Policy ); var won = 0;
+	for ( var r = 0; r < 200; r++ )
+	{
+		var world = new Corridor( 9000 + r ); var ended = false; var score = 0f;
+		while ( !ended ) { world.Look( 0, played.Input, 0 ); var scores = played.Think(); world.Act( 0, [(byte)Scores.Choose( scores, 0, 3, 0f, 0f ), (byte)Scores.Choose( scores, 3, 2, 0f, 0f )] ); world.Step(); score += world.Reward( 0 ); ended = world.Ended( 0 ); }
+		if ( score > 0.5f ) won++;
+	}
+	Check( "what it learned works in the game's own network code", won > 195, $"won {won} of 200" );
+}
+
+{
+	var speed = new NeuralNet( new[] { 60, 64, 64, 32 }, 1 ); var trainer = new NetTrainer( speed );
+	for ( var i = 0; i < 60; i++ ) speed.Input[i] = random.NextSingle();
+	void Time( string name, Action f ) { for ( var i = 0; i < 40000; i++ ) f(); System.Threading.Thread.Sleep( 200 ); for ( var i = 0; i < 20000; i++ ) f(); var c = Stopwatch.StartNew(); for ( var i = 0; i < 40000; i++ ) f(); Console.WriteLine( $"     {name}: {c.Elapsed.TotalMicroseconds / 40000:0.00} us" ); }
+	Time( "one thought (60-64-64-32)", () => speed.Think() );
+	Time( "learning from one example", () => { speed.Think(); trainer.LearnChoice( 0, 32, 5 ); } );
+	Time( "one learning step", () => { speed.Think(); trainer.LearnChoice( 0, 32, 5 ); trainer.Step(); } );
+}
+
+Console.WriteLine( failed ? "Something is broken." : "All good." );
+return failed ? 1 : 0;
+
+sealed class Corridor : IWorld
+{
+	readonly Random random; int position, lit, colour, steps; float reward; bool over;
+	public Corridor( int seed ) { random = new Random( seed ); Begin(); }
+	void Begin() { position = random.Next( 3, 8 ); lit = random.Next( 2 ); colour = random.Next( 2 ); steps = 0; over = false; }
+	public int Places => 1;
+	public bool Playing( int place ) => true;
+	public void Look( int place, float[] o, int s ) { o[s] = position / 10f; o[s + 1] = lit * 2 - 1; o[s + 2] = colour * 2 - 1; o[s + 3] = steps / 20f; }
+	public void Act( int place, ReadOnlySpan<byte> c )
+	{
+		position = Math.Clamp( position + c[0] - 1, 0, 10 ); steps++;
+		over = position is 0 or 10 || steps >= 20;
+		reward = -0.01f + (over && position == lit * 10 && c[1] == colour ? 1f : 0f);
+	}
+	public void Step() { }
+	public float Reward( int place ) => reward;
+	public bool Ended( int place ) => over;
+	public void Continue() { if ( over ) Begin(); }
+}

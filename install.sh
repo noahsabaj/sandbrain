@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copy s&brain into a game: ./install.sh ../my_game
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+ls "$1"/*.sbproj >/dev/null 2>&1 || { echo "Usage: ./install.sh <game folder with a .sbproj>"; exit 1; }
+mkdir -p "$1/Code/Sandbrain"
+cp "$here"/Runtime/*.cs "$1/Code/Sandbrain/"
+echo "Copied s&brain into $1/Code/Sandbrain"
