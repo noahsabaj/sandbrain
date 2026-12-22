@@ -3,7 +3,7 @@ using System.Threading;
 
 namespace Sandbrain;
 
-/// <summary>Small, fast random numbers, one per thread or arena.</summary>
+/// <summary>Fast random numbers, one per thread or arena.</summary>
 public struct Rng
 {
 	ulong s;
@@ -26,10 +26,13 @@ public sealed class Crew : IDisposable
 	Action<int, int> job;
 	int items, next, busy, round;
 	volatile bool finished;
+	readonly bool eager;
 
-	public Crew( int size )
+	/// <param name="eager">Keep the threads awake between jobs. Quicker, but it uses all of their cores the whole time.</param>
+	public Crew( int size, bool eager = true )
 	{
 		Size = size;
+		this.eager = eager;
 		threads = new Thread[size - 1];
 		for ( var i = 0; i < threads.Length; i++ )
 		{
@@ -68,7 +71,7 @@ public sealed class Crew : IDisposable
 			while ( Volatile.Read( ref round ) == seen )
 			{
 				if ( finished ) return;
-				spin.SpinOnce( -1 );
+				spin.SpinOnce( eager ? -1 : 200 );
 			}
 			seen++;
 			Take( worker );

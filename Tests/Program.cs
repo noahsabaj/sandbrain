@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using Sandbrain;
@@ -136,6 +137,44 @@ Check( "huge inputs don't overflow", net.Think().All( float.IsFinite ), "all out
 		if ( score > 0.5f ) won++;
 	}
 	Check( "what it learned works in the game's own network code", won > 195, $"won {won} of 200" );
+}
+
+{
+	// The same corridor, but played somewhere else and sent in pieces, as a real game does, with
+	// numbers of awkward sizes. The scale should be worked out and still be right once saved
+	void Awkward( Corridor world, float[] to ) { world.Look( 0, to, 0 ); to[0] = to[0] * 4000f + 9000f; to[1] *= 0.05f; to[3] = to[3] * 300f - 700f; }
+	var ppo = new Ppo( 4, [3, 2], [32, 32], 2 ); var dice = new Random( 8 ); var settings = new PpoSettings { Rate = 0.002f, Patience = 0.97f };
+	var elsewhere = Enumerable.Range( 0, 200 ).Select( i => new Corridor( 500 + i ) ).ToArray(); var chances = new float[3];
+	for ( var visit = 0; visit < 90; visit++ )
+	{
+		var brain = ppo.PolicyForGame(); var sent = new List<Fragment>();
+		foreach ( var world in elsewhere )
+		{
+			var f = new Fragment { Steps = 48, Seen = new float[48 * 4], LogChances = new float[48], Rewards = new float[48], Choices = new byte[96], Ended = new bool[48], After = new float[4] };
+			for ( var t = 0; t < 48; t++ )
+			{
+				Awkward( world, brain.Input ); Array.Copy( brain.Input, 0, f.Seen, t * 4, 4 ); var scores = brain.Think();
+				for ( var g = 0; g < 2; g++ )
+				{
+					var part = chances.AsSpan( 0, 3 - g ); Scores.ToChances( scores.AsSpan( g * 3, 3 - g ), part );
+					var pick = 0; var r = dice.NextSingle(); while ( pick < part.Length - 1 && (r -= part[pick]) > 0f ) pick++;
+					f.Choices[t * 2 + g] = (byte)pick; f.LogChances[t] += MathF.Log( part[pick] );
+				}
+				world.Act( 0, f.Choices.AsSpan( t * 2, 2 ) ); f.Rewards[t] = world.Reward( 0 ); f.Ended[t] = world.Ended( 0 ); world.Continue();
+			}
+			Awkward( world, f.After ); sent.Add( f );
+		}
+		ppo.Study( sent, settings, visit / 90f );
+	}
+	var text = new NeuralNet( ppo.PolicySizes, ppo.Policy ).Save( out var scale ); var (middle, spread) = ppo.InputScale;
+	var played = NeuralNet.Load( ppo.PolicySizes, scale, text ).TakeUnscaled( middle, spread ); var won = 0;
+	for ( var r = 0; r < 200; r++ )
+	{
+		var world = new Corridor( 9000 + r ); var score = 0f;
+		do { Awkward( world, played.Input ); var scores = played.Think(); world.Act( 0, [(byte)Scores.Choose( scores, 0, 3, 0f, 0f ), (byte)Scores.Choose( scores, 3, 2, 0f, 0f )] ); score += world.Reward( 0 ); } while ( !world.Ended( 0 ) );
+		if ( score > 0.5f ) won++;
+	}
+	Check( "learns from games played elsewhere, whatever size the numbers are", won > 190, $"won {won} of 200" );
 }
 
 {

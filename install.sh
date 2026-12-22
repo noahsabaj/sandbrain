@@ -3,6 +3,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 ls "$1"/*.sbproj >/dev/null 2>&1 || { echo "Usage: ./install.sh <game folder with a .sbproj>"; exit 1; }
-mkdir -p "$1/Code/Sandbrain"
+mkdir -p "$1/Code/Sandbrain/Game"
 cp "$here"/Runtime/*.cs "$here"/LICENSE "$1/Code/Sandbrain/"
+cp "$here"/Game/*.cs "$1/Code/Sandbrain/Game/"
 echo "Copied s&brain into $1/Code/Sandbrain"

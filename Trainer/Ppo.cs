@@ -64,7 +64,7 @@ public readonly record struct PpoProgress( double Seconds, long Decisions, doubl
 /// Learns to play a game by playing it, with PPO. Give it many copies of the game's <see cref="IWorld"/>,
 /// and it plays them all with one network, on every core. The result loads into <see cref="NeuralNet"/>.
 /// </summary>
-public sealed class Ppo
+public sealed partial class Ppo
 {
 	const int BlockSize = 128;
 	const float Lambda = 0.95f, Clip = 0.2f;
@@ -94,6 +94,23 @@ public sealed class Ppo
 	/// <summary>The network that plays, ready for NeuralNet.</summary>
 	public float[] Policy => policy.Parameters;
 
+	/// <summary>Decisions to learn from, and how each turned out.</summary>
+	sealed class Experience
+	{
+		public readonly float[] Seen, LogChances, Values, Rewards, Advantages, Returns;
+		public readonly byte[] Choices;
+		public readonly bool[] Used, Ended;
+		public readonly int[] Order;
+
+		public Experience( int size, int inputs, int kinds )
+		{
+			Seen = new float[(long)size * inputs];
+			Choices = new byte[size * kinds];
+			(Used, Ended, Order) = (new bool[size], new bool[size], new int[size]);
+			(LogChances, Values, Rewards, Advantages, Returns) = (new float[size], new float[size], new float[size], new float[size], new float[size]);
+		}
+	}
+
 	sealed class Worker
 	{
 		public Rng Rng;
@@ -114,25 +131,12 @@ public sealed class Ppo
 		var jobs = (worlds.Length + perJob - 1) / perJob;
 		var size = worlds.Length * places * s.Horizon;
 		var kinds = groups.Length;
-		var seen = new float[(long)size * inputs];
-		var choices = new byte[size * kinds];
-		var used = new bool[size]; var ended = new bool[size];
-		var logp = new float[size]; var values = new float[size]; var rewards = new float[size];
-		var advantages = new float[size]; var returns = new float[size];
-		var order = new int[size];
+		var all = new Experience( size, inputs, kinds );
+		var (seen, choices, used, ended, logp, values, rewards) = (all.Seen, all.Choices, all.Used, all.Ended, all.LogChances, all.Values, all.Rewards);
 
 		using var crew = new Crew( s.Workers );
-		var seed = rng.Next();
-		var workers = Enumerable.Range( 0, s.Workers ).Select( w => new Worker
-		{
-			Rng = new Rng( seed + (ulong)w ),
-			Policy = new Network.Tape( policy, BlockSize ),
-			Value = new Network.Tape( value, BlockSize )
-		} ).ToArray();
-		var policyTapes = workers.Select( x => x.Policy ).ToArray();
-		var valueTapes = workers.Select( x => x.Value ).ToArray();
-		var policyLengths = new double[policy.Slices];
-		var valueLengths = new double[value.Slices];
+		var team = new Team( this, s.Workers );
+		var workers = team.Workers;
 
 		long total = 0;
 		var playingTime = 0.0;
@@ -150,41 +154,7 @@ public sealed class Ppo
 
 			playingTime += clock.Elapsed.TotalSeconds - began;
 
-			var count = 0;
-			double mean = 0, square = 0;
-			for ( var i = 0; i < size; i++ )
-			{
-				if ( !used[i] ) continue;
-				order[count++] = i;
-				mean += advantages[i]; square += advantages[i] * (double)advantages[i];
-			}
-			total += count;
-			mean /= count;
-			var average = (float)mean;
-			var deviation = (float)Math.Sqrt( Math.Max( 0, square / count - mean * mean ) ) + 1e-6f;
-
-			for ( var epoch = 0; epoch < s.Epochs; epoch++ )
-			{
-				for ( var i = count - 1; i > 0; i-- ) { var j = (int)(((rng.Next() >> 32) * (ulong)(i + 1)) >> 32); (order[i], order[j]) = (order[j], order[i]); }
-				for ( var start = 0; start + s.BatchSize <= count; start += s.BatchSize )
-				{
-					var from = start;
-					crew.Run( s.BatchSize / BlockSize, ( w, block ) => Learn( workers[w], order.AsSpan( from + block * BlockSize, BlockSize ), average, deviation, exploration ) );
-					crew.Run( policy.Slices + value.Slices, ( _, n ) =>
-					{
-						if ( n < policy.Slices ) policyLengths[n] = policy.SumSlice( policyTapes, n );
-						else valueLengths[n - policy.Slices] = value.SumSlice( valueTapes, n - policy.Slices );
-					} );
-					double policyLength = policyLengths.Sum(), valueLength = valueLengths.Sum();
-					policy.BeginStep(); value.BeginStep();
-					crew.Run( policy.Slices + value.Slices, ( _, n ) =>
-					{
-						if ( n < policy.Slices ) policy.StepSlice( policyTapes, n, rate, policyLength, 0.5f );
-						else value.StepSlice( valueTapes, n - policy.Slices, rate * 2f, valueLength, 0.5f );
-					} );
-					policy.Changed(); value.Changed();
-				}
-			}
+			total += Improve( crew, team, all, size, s, rate, exploration );
 
 			var done = clock.Elapsed.TotalSeconds >= s.Seconds || s.Stop;
 			if ( clock.Elapsed.TotalSeconds < nextReport && !done )
@@ -201,7 +171,7 @@ public sealed class Ppo
 				return;
 		}
 
-		void Play( Worker k, IWorld[] all, int firstWorld, int lastWorld )
+		void Play( Worker k, IWorld[] games, int firstWorld, int lastWorld )
 		{
 			Span<float> p = stackalloc float[actions];
 			Span<float> next = stackalloc float[(lastWorld - firstWorld) * places];
@@ -215,10 +185,10 @@ public sealed class Ppo
 					for ( var place = 0; place < places; place++ )
 					{
 						var line = world * places + place;
-						var playing = all[world].Playing( place );
+						var playing = games[world].Playing( place );
 						if ( t < s.Horizon ) used[line * s.Horizon + t] = playing;
 						if ( !playing ) continue;
-						all[world].Look( place, k.Policy.Input, count * inputs );
+						games[world].Look( place, k.Policy.Input, count * inputs );
 						k.Batch[count++] = line;
 					}
 				}
@@ -231,7 +201,7 @@ public sealed class Ppo
 				{
 					next.Clear();
 					for ( var n = 0; n < count; n++ ) next[k.Batch[n] - firstPlace] = worth[n];
-					for ( var line = 0; line < next.Length; line++ ) Estimate( (firstPlace + line) * s.Horizon, next[line] );
+					for ( var line = 0; line < next.Length; line++ ) Estimate( all, (firstPlace + line) * s.Horizon, s.Horizon, next[line], s.Patience );
 					return;
 				}
 
@@ -250,93 +220,157 @@ public sealed class Ppo
 					}
 					values[i] = worth[n];
 					Array.Copy( k.Policy.Input, n * inputs, seen, (long)i * inputs, inputs );
-					all[k.Batch[n] / places].Act( k.Batch[n] % places, chosen );
+					games[k.Batch[n] / places].Act( k.Batch[n] % places, chosen );
 				}
 
-				for ( var world = firstWorld; world < lastWorld; world++ ) all[world].Step();
+				for ( var world = firstWorld; world < lastWorld; world++ ) games[world].Step();
 				for ( var n = 0; n < count; n++ )
 				{
 					var i = k.Batch[n] * s.Horizon + t;
-					var world = all[k.Batch[n] / places];
+					var world = games[k.Batch[n] / places];
 					rewards[i] = world.Reward( k.Batch[n] % places );
 					ended[i] = world.Ended( k.Batch[n] % places );
 					k.Reward += rewards[i];
 					if ( ended[i] ) k.Rounds++;
 				}
-				for ( var world = firstWorld; world < lastWorld; world++ ) all[world].Continue();
+				for ( var world = firstWorld; world < lastWorld; world++ ) games[world].Continue();
 			}
 		}
+	}
 
-		// Work backwards through one place's decisions to see how much better each went than expected
-		void Estimate( int start, float next )
+	/// <summary>Working space for each thread.</summary>
+	sealed class Team
+	{
+		public readonly Worker[] Workers;
+		public readonly Network.Tape[] PolicyTapes, ValueTapes;
+		public readonly double[] PolicyLengths, ValueLengths;
+
+		public Team( Ppo ppo, int size )
 		{
-			var running = 0f;
-			for ( var i = start + s.Horizon - 1; i >= start; i-- )
+			var seed = ppo.rng.Next();
+			Workers = Enumerable.Range( 0, size ).Select( w => new Worker
 			{
-				if ( !used[i] ) { next = running = 0f; continue; }
-				if ( ended[i] ) next = running = 0f;
-				running = rewards[i] + s.Patience * next - values[i] + s.Patience * Lambda * running;
-				advantages[i] = running;
-				returns[i] = running + values[i];
-				next = values[i];
-			}
+				Rng = new Rng( seed + (ulong)w ),
+				Policy = new Network.Tape( ppo.policy, BlockSize ),
+				Value = new Network.Tape( ppo.value, BlockSize )
+			} ).ToArray();
+			PolicyTapes = Workers.Select( x => x.Policy ).ToArray();
+			ValueTapes = Workers.Select( x => x.Value ).ToArray();
+			PolicyLengths = new double[ppo.policy.Slices];
+			ValueLengths = new double[ppo.value.Slices];
 		}
+	}
 
-		void Learn( Worker k, ReadOnlySpan<int> block, float average, float deviation, float exploration )
+	/// <summary>Learn from some experience, going over it a few times. Returns how many decisions were in it.</summary>
+	int Improve( Crew crew, Team team, Experience all, int size, PpoSettings s, float rate, float exploration )
+	{
+		var count = 0;
+		double mean = 0, square = 0;
+		var order = all.Order;
+		for ( var i = 0; i < size; i++ )
 		{
-			for ( var n = 0; n < block.Length; n++ )
-				Array.Copy( seen, (long)block[n] * inputs, k.Policy.Input, n * inputs, inputs );
-			Array.Copy( k.Policy.Input, k.Value.Input, block.Length * inputs );
+			if ( !all.Used[i] ) continue;
+			order[count++] = i;
+			mean += all.Advantages[i]; square += all.Advantages[i] * (double)all.Advantages[i];
+		}
+		mean /= count;
+		var average = (float)mean;
+		var deviation = (float)Math.Sqrt( Math.Max( 0, square / count - mean * mean ) ) + 1e-6f;
 
-			var scores = policy.Forward( k.Policy, block.Length );
-			var worth = value.Forward( k.Value, block.Length );
-			Span<float> p = stackalloc float[actions];
-			Span<float> totals = stackalloc float[kinds];
-			Span<float> entropies = stackalloc float[kinds];
-			var scale = 1f / s.BatchSize;
-
-			for ( var n = 0; n < block.Length; n++ )
+		for ( var epoch = 0; epoch < s.Epochs; epoch++ )
+		{
+			for ( var i = count - 1; i > 0; i-- ) { var j = (int)(((rng.Next() >> 32) * (ulong)(i + 1)) >> 32); (order[i], order[j]) = (order[j], order[i]); }
+			for ( var start = 0; start + s.BatchSize <= count; start += s.BatchSize )
 			{
-				var i = block[n];
-				var mine = scores.AsSpan( n * actions, actions );
-				var error = k.Policy.OutputError.AsSpan( n * actions, actions );
-				var now = 0f;
-				for ( var g = 0; g < kinds; g++ )
+				var from = start;
+				crew.Run( s.BatchSize / BlockSize, ( w, block ) => Learn( team.Workers[w], all, order.AsSpan( from + block * BlockSize, BlockSize ), s.BatchSize, average, deviation, exploration ) );
+				crew.Run( policy.Slices + value.Slices, ( _, n ) =>
 				{
-					var part = mine.Slice( groupStart[g], groups[g] );
-					var chances = p.Slice( groupStart[g], groups[g] );
-					totals[g] = Softmax( part, chances );
-					entropies[g] = 0f;
-					for ( var o = 0; o < part.Length; o++ ) entropies[g] -= chances[o] * (part[o] - totals[g]);
-					now += part[choices[i * kinds + g]] - totals[g];
-				}
-
-				var advantage = (advantages[i] - average) / deviation;
-				var ratio = MathF.Exp( Math.Clamp( now - logp[i], -10f, 10f ) );
-				var clipped = advantage > 0f ? ratio > 1f + Clip : ratio < 1f - Clip;
-				var push = clipped ? 0f : -advantage * ratio;
-
-				for ( var g = 0; g < kinds; g++ )
+					if ( n < policy.Slices ) team.PolicyLengths[n] = policy.SumSlice( team.PolicyTapes, n );
+					else team.ValueLengths[n - policy.Slices] = value.SumSlice( team.ValueTapes, n - policy.Slices );
+				} );
+				double policyLength = team.PolicyLengths.Sum(), valueLength = team.ValueLengths.Sum();
+				policy.BeginStep(); value.BeginStep();
+				crew.Run( policy.Slices + value.Slices, ( _, n ) =>
 				{
-					for ( var o = groupStart[g]; o < groupStart[g] + groups[g]; o++ )
-					{
-						// d(entropy)/d(score) = -p (log p + entropy)
-						var entropy = exploration * p[o] * (mine[o] - totals[g] + entropies[g]);
-						error[o] = (entropy - push * p[o]) * scale;
-					}
-					error[groupStart[g] + choices[i * kinds + g]] += push * scale;
-					k.Entropy += entropies[g];
-				}
+					if ( n < policy.Slices ) policy.StepSlice( team.PolicyTapes, n, rate, policyLength, 0.5f );
+					else value.StepSlice( team.ValueTapes, n - policy.Slices, rate * 2f, valueLength, 0.5f );
+				} );
+				policy.Changed(); value.Changed();
+			}
+		}
+		return count;
+	}
 
-				var difference = worth[n] - returns[i];
-				k.Value.OutputError[n] = difference * scale;
-				k.ValueLoss += difference * difference;
+	// Work backwards through one place's decisions to see how much better each went than expected
+	static void Estimate( Experience all, int start, int steps, float next, float patience )
+	{
+		var running = 0f;
+		for ( var i = start + steps - 1; i >= start; i-- )
+		{
+			if ( !all.Used[i] ) { next = running = 0f; continue; }
+			if ( all.Ended[i] ) next = running = 0f;
+			running = all.Rewards[i] + patience * next - all.Values[i] + patience * Lambda * running;
+			all.Advantages[i] = running;
+			all.Returns[i] = running + all.Values[i];
+			next = all.Values[i];
+		}
+	}
+
+	void Learn( Worker k, Experience all, ReadOnlySpan<int> block, int batchSize, float average, float deviation, float exploration )
+	{
+		for ( var n = 0; n < block.Length; n++ )
+			Array.Copy( all.Seen, (long)block[n] * inputs, k.Policy.Input, n * inputs, inputs );
+		Array.Copy( k.Policy.Input, k.Value.Input, block.Length * inputs );
+
+		var scores = policy.Forward( k.Policy, block.Length );
+		var worth = value.Forward( k.Value, block.Length );
+		Span<float> p = stackalloc float[actions];
+		Span<float> totals = stackalloc float[groups.Length];
+		Span<float> entropies = stackalloc float[groups.Length];
+		var scale = 1f / batchSize;
+
+		for ( var n = 0; n < block.Length; n++ )
+		{
+			var i = block[n];
+			var mine = scores.AsSpan( n * actions, actions );
+			var error = k.Policy.OutputError.AsSpan( n * actions, actions );
+			var now = 0f;
+			for ( var g = 0; g < groups.Length; g++ )
+			{
+				var part = mine.Slice( groupStart[g], groups[g] );
+				var chances = p.Slice( groupStart[g], groups[g] );
+				totals[g] = Softmax( part, chances );
+				entropies[g] = 0f;
+				for ( var o = 0; o < part.Length; o++ ) entropies[g] -= chances[o] * (part[o] - totals[g]);
+				now += part[all.Choices[i * groups.Length + g]] - totals[g];
 			}
 
-			k.Count += block.Length;
-			policy.Backward( k.Policy, block.Length );
-			value.Backward( k.Value, block.Length );
+			var advantage = (all.Advantages[i] - average) / deviation;
+			var ratio = MathF.Exp( Math.Clamp( now - all.LogChances[i], -10f, 10f ) );
+			var clipped = advantage > 0f ? ratio > 1f + Clip : ratio < 1f - Clip;
+			var push = clipped ? 0f : -advantage * ratio;
+
+			for ( var g = 0; g < groups.Length; g++ )
+			{
+				for ( var o = groupStart[g]; o < groupStart[g] + groups[g]; o++ )
+				{
+					// d(entropy)/d(score) = -p (log p + entropy)
+					var entropy = exploration * p[o] * (mine[o] - totals[g] + entropies[g]);
+					error[o] = (entropy - push * p[o]) * scale;
+				}
+				error[groupStart[g] + all.Choices[i * groups.Length + g]] += push * scale;
+				k.Entropy += entropies[g];
+			}
+
+			var difference = worth[n] - all.Returns[i];
+			k.Value.OutputError[n] = difference * scale;
+			k.ValueLoss += difference * difference;
 		}
+
+		k.Count += block.Length;
+		policy.Backward( k.Policy, block.Length );
+		value.Backward( k.Value, block.Length );
 	}
 
 	/// <summary>Turn scores into chances. Returns the log of their total, so log chance = score - total.</summary>

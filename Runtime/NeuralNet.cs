@@ -4,7 +4,7 @@ using Float4 = System.Numerics.Vector4;
 namespace Sandbrain;
 
 /// <summary>
-/// A small neural network that runs fast inside s&amp;box: tanh hidden layers and plain outputs.
+/// A neural network that runs fast inside s&amp;box: tanh hidden layers and plain outputs.
 /// Put numbers in <see cref="Input"/>, call <see cref="Think"/>, and read <see cref="Output"/>.
 /// To teach it while the game runs, use <see cref="NetTrainer"/> or <see cref="LiveClassifier"/>.
 /// One network can serve many characters, as long as they take turns.
@@ -28,7 +28,7 @@ public sealed class NeuralNet
 	internal int Layers => Sizes.Length - 1;
 	internal static int Blocks( int outputs ) => (outputs + 3) / 4;
 
-	/// <summary>A network that knows nothing yet, with small random weights.</summary>
+	/// <summary>A network that knows nothing yet, with random weights.</summary>
 	public NeuralNet( int[] sizes, int seed )
 		: this( sizes )
 	{
@@ -197,7 +197,7 @@ public sealed class NeuralNet
 			throw new ArgumentException( "Too many weights for a network of this size" );
 	}
 
-	/// <summary>Pack the weights into text, as 16-bit numbers. Small enough to keep in code or a save file.</summary>
+	/// <summary>Pack the weights into text, as 16-bit numbers. Compact enough to keep in code or a save file.</summary>
 	public string Save( out float scale )
 	{
 		var parameters = GetParameters();
@@ -225,6 +225,26 @@ public sealed class NeuralNet
 			parameters[i] = (short)(bytes[i * 2] | (bytes[i * 2 + 1] << 8)) * scale;
 
 		return new NeuralNet( sizes, parameters );
+	}
+
+	/// <summary>
+	/// Change a network that was taught with scaled numbers so that it takes them as they are. Each input
+	/// was taught as its distance from <paramref name="middle"/>, divided by <paramref name="spread"/>.
+	/// </summary>
+	public NeuralNet TakeUnscaled( float[] middle, float[] spread )
+	{
+		var weights = GetParameters();
+		int inputs = Sizes[0], outputs = Sizes[1];
+		for ( var o = 0; o < outputs; o++ )
+		{
+			for ( var i = 0; i < inputs; i++ )
+			{
+				var weight = weights[o * inputs + i] /= spread[i];
+				weights[outputs * inputs + o] -= weight * middle[i];
+			}
+		}
+		SetParameters( weights );
+		return this;
 	}
 
 	public NeuralNet Copy() => new( Sizes, GetParameters() );
