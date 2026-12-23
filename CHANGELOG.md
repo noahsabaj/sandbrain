@@ -3,6 +3,84 @@
 s&brain follows [semantic versioning](https://semver.org). It's still 0.x, so a new minor version (0.**3**.0) can
 change how things are used, and a patch (0.3.**1**) never does. After updating, run `install.sh` on your game again.
 
+## 0.4.0 (23 December 2026)
+
+### Added
+- **Voices.** A `Throat` has five muscles and makes whatever sound they shape. `Mouth` puts one in the world.
+- **`RawEars`:** two ears that hear how loud each pitch is, with everything mixed together and nothing labelled.
+- **`Nearby`:** a sense for who's close and how they're moving, in a handful of numbers. For crowds, traffic and chases.
+- **Colour:** `Eyes` with `Colours` see what things look like instead of being told what they are. `Painted` gives
+  things a colour, and lets characters be seen and felt without a collider.
+- **`Babble/`:** two players with throats and ears invent a language from nothing, in under a minute.
+- Practice keeps what's been learned every five minutes, and `resume=true` carries on from it.
+- **Notes:** a second kind of memory, for facts that change. `LearnedPlayer.Notes` gives players pages they can write
+  on, look things up in and overwrite. Asked what was in one of eight rooms after the contents had changed, players with
+  notes were right every time and players with only a `Memory` 43-68% of the time.
+- **Simulated games can have players with a memory** or who look ahead: `Ppo.Run` now does everything `Practice` does.
+- `stretch=`, for learning from more decisions in a row.
+- `measure=true` has the games say where their time goes.
+- `decisions=` practises for so many decisions, however fast the computer is, so that players can be compared fairly.
+- `as=` keeps several versions of the same player.
+- `Surroundings`: the walls and furniture as simple boxes, so that looking around costs very little.
+- `Practice.Progress`, for help that beginners get and lose as they learn.
+- Playtests can follow doors: `scene=all` goes on to every scene that players find a way to, and `scene=` takes several.
+- If the games need more memory than the computer can spare, some of them are stopped.
+- The README says what to do when players aren't getting better.
+- Practice says if a game is compiled for debugging, which makes networks many times slower.
+
+### Changed
+- **Practice is two to three times as fast.** A hide and seek played with eyes, ears and a memory makes 185,000 decisions a second instead of
+  58,000, and a road with simpler senses 860,000 instead of 410,000, with twelve games on an M5 Pro. Most of that is from looking in every direction at once, walking without the physics engine,
+  checking the level less often, and not working out how sounds nobody hears echo round the rooms.
+- **Players who share a network think together,** up to four at a time, in about half the time. They now all look before any of
+  them acts. `NeuralNet.ThinkTogether` does the same for your own code.
+- **Learning is several times faster,** because the trainer's threads no longer wait for each other to wake up. Each kind of player
+  learns at the same time as the others, while more is coming in.
+- Live learning goes over four memories at once.
+- `Surroundings.LookAround`, `Room` and `Sweep` are there for your own characters too.
+- **Senses are right to within about 8 units now**, or 24 in a very big level, instead of exactly. Tick `Static` on the colliders of walls that
+  don't move, or they'll be much slower to see. Players with `Eyes`, `Ears` or `Skin` are best trained again.
+- `Surprise` is only worked out for games that ask for it, which halves the thinking of players who look ahead.
+- Games run at a lower priority than everything else, so the computer's easier to use during practice.
+- Players' memories start out lasting up to 1,024 decisions. Before, they rarely lasted more than about 100.
+- What the games and the trainer pass each other stays in memory on Macs and Linux. It used to go through the disk, at
+  up to 175 MB a second.
+- **Players with a memory learn more from the same practice.** They learn at twice the rate, 0.002 instead of 0.001, from 4,096 decisions
+  at a time instead of 2,048. In a game about driving and crossing the road, drivers scored 5.8 after ten million decisions, and 5.3 with
+  the old settings, over at least four tries each. Nothing has changed for players without one.
+- **Looking ahead no longer gets in the way of playing well.** It counts for a tenth of what it did, and guesses about what players can't
+  see are judged by how much each thing varies. Drivers who also learned to look ahead scored -0.9 when it counted for as much as before, and now score 5.9.
+- A `Memory` has to be a multiple of four, and a `LiveClassifier` can tell up to 256 things apart.
+- `Fragment` has changed, for anyone who gives them to `Ppo.Study` themselves. `Ppo.Memory` and `Ppo.Wonders` are in `Ppo.Kind`, and
+  `Practice.Settings` is called `PracticeSettings`.
+- In multiplayer, players only think on the computer of whoever owns them.
+- `install.sh` clears out files that aren't needed any more, and leaves your trained players alone. If you copy the files yourself, delete
+  everything in `Code/Sandbrain` except `Brains` first.
+
+### Fixed
+- A game could stop practising for good if the trainer opened a file at the same moment as the game was making it. With several
+  games running, the rest just carried on, more slowly. Practice also stops now if none of the games send anything for two minutes.
+- Stopping practice with `kill` saves what's been learned and closes the games, as Ctrl+C does.
+- **Learning with a memory:** players who forgot everything in the middle of a round, with `Forget`, were taught as if they hadn't. So were
+  players whose round had ended exactly between two of the stretches that are gone over together.
+- Playtests of games where doors lead to other scenes kept using the map of the first one. Now a play ends when it leaves, and testers go
+  through any one door less often.
+- Testers with nowhere to go stood still, so places that trapped them often weren't reported.
+- Playtest reports could blame a game for the errors of another that was running at the same time.
+- Playtests work whatever the game's own files are called.
+- In big levels, half the plays set off for the far side instead of all looking round the start. Reports no longer say that somewhere's
+  blocked when nobody has had time to get there, or that the top of a shelf is a room with no way in.
+- Stopping practice before anybody had learned anything replaced the trained players with untrained ones.
+- `KeepsLearning` can be turned off again, and goes on working if `Own` is replaced. Saving `Own` could spoil it if what they see
+  comes in very different sizes.
+- Practice saves what's been learned even if the games stop or go quiet, and a playtest still writes its report.
+- One player whose code goes wrong no longer stops the others from thinking, and nobody thinks while a scene's being edited.
+- Players who have been trained again are used straight away, without restarting the editor.
+- A reward given between two rounds counted towards the next one.
+- `Ppo.Run` learned nothing if there were too few worlds for a whole batch.
+- Giving a player a different network in the middle of a game could leave every learned player standing still, if the new one
+  remembers more than the old one did.
+
 ## 0.3.0 (22 December 2026)
 
 ### Added

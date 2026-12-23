@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Runtime.Intrinsics;
 
 namespace Sandbrain;
 
@@ -12,6 +11,7 @@ namespace Sandbrain;
 /// </summary>
 public interface IWorld
 {
+	/// <summary>How many players there's room for, up to 128.</summary>
 	int Places { get; }
 
 	/// <summary>Whether someone in this place needs to make a decision now.</summary>
@@ -26,10 +26,13 @@ public interface IWorld
 	/// <summary>Move the game on by one decision.</summary>
 	void Step();
 
-	/// <summary>How good or bad the last step was for them.</summary>
+	/// <summary>The truth about things they can't see but should be trying to work out, if the trainer was told there'd be any. See <see cref="Fragment.Wondered"/>.</summary>
+	void Wonder( int place, Span<float> truth ) { }
+
+	/// <summary>How good or bad the last step was for them. For somebody who wasn't playing, it only counts if their round has just ended.</summary>
 	float Reward( int place );
 
-	/// <summary>Their round ended in the last step, so nothing after it is their doing.</summary>
+	/// <summary>Their round ended in the last step, so nothing after it is their doing. It can end while they aren't playing.</summary>
 	bool Ended( int place );
 
 	/// <summary>Called after each step, once everything about it has been read. Start new rounds here.</summary>
@@ -53,6 +56,9 @@ public sealed class PpoSettings
 	/// <summary>Slow down towards the end, to settle on what works. Turn off when there's more training to follow.</summary>
 	public bool Fade = true;
 
+	/// <summary>Work out the usual size of everything players see in a world. Leave it off if it's all from about -1 to 1 already. A real game's always gets worked out.</summary>
+	public bool Rescale;
+
 	/// <summary>Set this from a progress report to finish early.</summary>
 	public bool Stop;
 }
@@ -61,392 +67,192 @@ public sealed class PpoSettings
 public readonly record struct PpoProgress( double Seconds, long Decisions, double PerSecond, double AverageReward, double Entropy, double ValueLoss, double Playing );
 
 /// <summary>
-/// Learns to play a game by playing it, with PPO. Give it many copies of the game's <see cref="IWorld"/>,
-/// and it plays them all with one network, on every core. The result loads into <see cref="NeuralNet"/>.
+/// Learns to play a game by playing it, with PPO. Give <see cref="Run"/> many copies of the game's <see cref="IWorld"/>, and it plays
+/// them all with one network, on every core. Or play the game somewhere else, and give what happened to <see cref="Study"/>.
+/// The result loads into <see cref="NeuralNet"/>.
 /// </summary>
 public sealed partial class Ppo
 {
-	const int BlockSize = 128;
-	const float Lambda = 0.95f, Clip = 0.2f;
-
+	/// <summary>What the players see and decide, and how much they can remember.</summary>
+	public Kind Kind { get; }
 	public int[] PolicySizes { get; }
-
-	/// <summary>How many numbers the players can remember from one decision to the next.</summary>
-	public int Memory { get; }
+	public int[] ForesightSizes { get; } = [];
+	int Remembers => Kind.Remembers;
 
 	readonly int inputs, actions;
 	readonly int[] groups, groupStart;
-	readonly Network policy, value;
+	readonly Network policy, value, foresight;
 	Rng rng;
 
 	/// <param name="groups">How many options each decision has, for each decision made at once.</param>
 	/// <param name="habits">How likely each option is before anything's been learned, group after group. Equal if it's null.</param>
-	/// <param name="foresee">Have them learn to predict what they'll see next, which teaches their memory what's worth keeping.</param>
+	/// <param name="memory">How many numbers they can remember from one decision to the next.</param>
+	/// <param name="foresee">Have them learn to predict what they'll see next, which teaches them what's worth noticing and what's worth remembering.</param>
 	/// <param name="wonders">How many things they're to work out that they can't see. See <see cref="Fragment.Wondered"/>.</param>
-	/// <param name="memory">How many numbers they can remember. It works with <see cref="Study"/>, but not with <see cref="Run"/>.</param>
-	public Ppo( int inputs, int[] groups, int[] hidden, ulong seed, float[] habits = null, int memory = 0, bool foresee = false, int wonders = 0 )
+	/// <param name="notes">How many pages of notes they keep, for facts that change.</param>
+	public Ppo( int inputs, int[] groups, int[] hidden, ulong seed, float[] habits = null, int memory = 0, bool foresee = false, int wonders = 0, int notes = 0 )
 	{
-		(Memory, Wonders) = (memory, wonders);
-		if ( (foresee || wonders > 0) && memory == 0 )
-			throw new ArgumentException( "Only players with a memory can look ahead" );
-		this.inputs = inputs;
-		this.groups = groups;
-		groupStart = new int[groups.Length];
-		for ( var g = 1; g < groups.Length; g++ )
-			groupStart[g] = groupStart[g - 1] + groups[g - 1];
-		actions = groups.Sum();
-		rng = new Rng( seed );
+		Kind = new Kind { Inputs = inputs, Choices = groups, Memory = memory, Notes = notes, Wonders = wonders };
+		(this.inputs, this.groups, actions, rng) = (inputs, groups, groups.Sum(), new Rng( seed ));
+		groupStart = groups.Select( ( _, g ) => groups.Take( g ).Sum() ).ToArray();
 		PolicySizes = [inputs, .. hidden, actions];
-		policy = new Network( PolicySizes, ref rng, 0.01f, memory );
-		// How good things are is judged from what they remember as well as what they see
-		value = new Network( [inputs + memory, .. hidden, 1], ref rng, 1f );
-		if ( foresee || wonders > 0 )
-			foresight = new Network( ForesightSizes = [hidden[^1] + memory + actions, hidden[0], inputs + wonders], ref rng, 0.1f );
+		policy = new Network( PolicySizes, ref rng, 0.01f, memory, notes );
 
-		// The last numbers in the network are the last layer's biases, one for each option
+		// With a memory, how good things are is judged from what's on the player's mind, which is a lot less to go through than everything they see
+		value = new Network( Remembers > 0 ? [policy.Mind, hidden[^1], 1] : [inputs, .. hidden, 1], ref rng, 1f );
+		if ( foresee || wonders > 0 )
+			foresight = new Network( ForesightSizes = [policy.Mind + actions, hidden[0], inputs + wonders], ref rng, 0.1f );
 		if ( habits is null )
 			return;
 		if ( habits.Length != actions )
 			throw new ArgumentException( $"There are {actions} options but {habits.Length} habits" );
+
+		// The last numbers in the network are the last layer's biases, one for each option
 		for ( var a = 0; a < actions; a++ )
 			policy.Parameters[^(actions - a)] = MathF.Log( MathF.Max( habits[a], 1e-4f ) );
 		policy.Changed();
 	}
 
-	/// <summary>The network that plays, ready for NeuralNet.</summary>
+	/// <summary>The network that plays, ready for NeuralNet if it learned with <see cref="Run"/> and nothing was rescaled. Otherwise use <see cref="PolicyForGame"/>.</summary>
 	public float[] Policy => policy.Parameters;
 
-	/// <summary>Decisions to learn from, and how each turned out.</summary>
-	sealed class Experience
-	{
-		public readonly float[] Seen, LogChances, Values, Rewards, Advantages, Returns;
-		public readonly byte[] Choices;
-		public readonly bool[] Used, Ended;
-		public readonly int[] Order;
+	/// <summary>The usual middle and spread of each number players see, as worked out by <see cref="Study"/>.</summary>
+	public (float[] Middle, float[] Spread) InputScale => ((scaling ?? new Scaling( inputs )).Middle, (scaling ?? new Scaling( inputs )).Spread);
 
-		public Experience( int size, int inputs, int kinds )
-		{
-			Seen = new float[(long)size * inputs];
-			Choices = new byte[size * kinds];
-			(Used, Ended, Order) = (new bool[size], new bool[size], new int[size]);
-			(LogChances, Values, Rewards, Advantages, Returns) = (new float[size], new float[size], new float[size], new float[size], new float[size]);
-		}
-	}
+	/// <summary>The network that plays, ready to be given what players see just as it is.</summary>
+	public NeuralNet PolicyForGame() => new NeuralNet( PolicySizes, Policy, Kind.Memory, Kind.Notes ).TakeUnscaled( InputScale.Middle, InputScale.Spread );
 
-	sealed class Worker
+	/// <summary>
+	/// The network that predicts, ready for the game: from what the player's last layer worked from and one number for each
+	/// option, 1 if it was chosen, to what will be sensed, just as it is, and then the guesses.
+	/// </summary>
+	public NeuralNet ForesightForGame() => ForesightAsTaught().GiveUnscaled( InputScale.Middle, InputScale.Spread );
+
+	/// <summary>The same, with what it predicts still to be put back to its usual size. It takes up less room when it's saved.</summary>
+	public NeuralNet ForesightAsTaught() => new( ForesightSizes, foresight.Parameters );
+
+	/// <summary>Save or load everything, to carry on another time. It has to be for the same senses, choices and sizes.</summary>
+	public void Pass( Parcel p )
 	{
-		public Rng Rng;
-		public Network.Tape Policy, Value, Foresight;
-		public double ValueLoss, Entropy, Reward, Missed, Changed, WonderMissed, WonderSpread;
-		public int Count, Rounds;
-		public readonly int[] Batch = new int[BlockSize];
+		(scaling ??= new Scaling( inputs )).Pass( p );
+		foreach ( var net in new[] { policy, value, foresight } ) net?.Pass( p );
 	}
 
 	/// <summary>Train for a while. Can be called again to carry on, with the same worlds or changed ones.</summary>
 	public void Run( IWorld[] worlds, PpoSettings s, Action<PpoProgress> report )
 	{
-		if ( Memory > 0 )
-			throw new NotSupportedException( "Players with a memory have to learn with Study" );
-		if ( s.BatchSize % BlockSize != 0 )
-			throw new ArgumentException( $"The batch size must be a multiple of {BlockSize}" );
+		if ( worlds[0].Places > BlockSize )
+			throw new ArgumentException( $"A world can have up to {BlockSize} places, and this one has {worlds[0].Places}. Use more worlds instead" );
+		if ( scaling is null || scaling.KnowsNothing ) scaling = new Scaling( inputs, asItIs: !s.Rescale );
 
+		// Everybody stays awake between jobs while this is going on, and goes home afterwards
+		Dismiss();
+		try { PlayAndStudy( worlds, s, report ); }
+		finally { Dismiss(); }
+	}
+
+	void PlayAndStudy( IWorld[] worlds, PpoSettings s, Action<PpoProgress> report )
+	{
+		float[] middle = null, over = null;
+		var (team, crew) = Hire( s, eager: true );
 		var places = worlds[0].Places;
 		var perJob = Math.Max( 1, Math.Min( BlockSize / places, 16 ) );
-		var jobs = (worlds.Length + perJob - 1) / perJob;
-		var size = worlds.Length * places * s.Horizon;
-		var kinds = groups.Length;
-		var all = new Experience( size, inputs, kinds );
-		var (seen, choices, used, ended, logp, values, rewards) = (all.Seen, all.Choices, all.Used, all.Ended, all.LogChances, all.Values, all.Rewards);
+		var lines = Enumerable.Range( 0, worlds.Length * places ).Select( _ => new Fragment( Kind, longest: s.Horizon ) ).ToArray();
+		var minds = lines.Select( _ => new float[Remembers] ).ToArray();
 
-		using var crew = new Crew( s.Workers );
-		var team = new Team( this, s.Workers );
-		var workers = team.Workers;
-
-		long total = 0;
-		var playingTime = 0.0;
-		var clock = Stopwatch.StartNew();
-		var nextReport = s.ReportEvery;
-
+		// Who has done anything since their last round ended, and who did something in this step
+		var (inRound, acted) = (new bool[lines.Length], new bool[lines.Length]);
+		var (clock, nextReport, playing, entropy, total, sets) = (Stopwatch.StartNew(), s.ReportEvery, 0.0, 0.0, 0L, 0);
 		while ( true )
 		{
-			var progress = s.Fade ? (float)Math.Min( 1.0, clock.Elapsed.TotalSeconds / s.Seconds ) : 0f;
-			var rate = s.Rate * MathF.Max( 0.05f, 1f - progress );
-			var exploration = s.Exploration * MathF.Max( 0.1f, 1f - progress );
-
 			var began = clock.Elapsed.TotalSeconds;
-			crew.Run( jobs, ( w, job ) => Play( workers[w], worlds, job * perJob, Math.Min( worlds.Length, (job + 1) * perJob ) ) );
-
-			playingTime += clock.Elapsed.TotalSeconds - began;
-
-			total += Improve( crew, team, all, size, s, rate, exploration );
+			(middle, over) = (scaling.Middle, scaling.Spread.Select( x => 1f / x ).ToArray());
+			crew.Run( (worlds.Length + perJob - 1) / perJob, ( w, job ) => Play( team[w], job * perJob, Math.Min( worlds.Length, (job + 1) * perJob ) ) );
+			playing += clock.Elapsed.TotalSeconds - began;
+			total += lines.Sum( f => (long)f.Steps );
+			entropy += Study( lines.Where( f => f.Steps > 0 ).ToArray(), s, (float)Math.Min( 1.0, clock.Elapsed.TotalSeconds / s.Seconds ) );
+			sets++;
 
 			var done = clock.Elapsed.TotalSeconds >= s.Seconds || s.Stop;
-			if ( clock.Elapsed.TotalSeconds < nextReport && !done )
-				continue;
-
+			if ( clock.Elapsed.TotalSeconds < nextReport && !done ) continue;
 			nextReport = clock.Elapsed.TotalSeconds + s.ReportEvery;
-			if ( !policy.Parameters.All( float.IsFinite ) || !value.Parameters.All( float.IsFinite ) )
-				throw new Exception( "Training broke down: the network's weights are no longer numbers. Try a lower rate." );
-			double learned = Math.Max( 1, workers.Sum( x => (double)x.Count ) );
-			report?.Invoke( new PpoProgress( clock.Elapsed.TotalSeconds, total, total / clock.Elapsed.TotalSeconds,
-				workers.Sum( x => x.Reward ) / Math.Max( 1, workers.Sum( x => x.Rounds ) ), workers.Sum( x => x.Entropy ) / learned, workers.Sum( x => x.ValueLoss ) / learned, playingTime / clock.Elapsed.TotalSeconds ) );
-			foreach ( var k in workers ) { k.Reward = k.ValueLoss = k.Entropy = 0; k.Rounds = k.Count = 0; }
-			if ( done || s.Stop )
-				return;
+			report?.Invoke( new PpoProgress( clock.Elapsed.TotalSeconds, total, total / clock.Elapsed.TotalSeconds, team.Sum( k => k.Reward ) / Math.Max( 1, team.Sum( k => k.Rounds ) ), entropy / sets, ValueLoss, playing / clock.Elapsed.TotalSeconds ) );
+			(entropy, sets) = (0, 0);
+			foreach ( var k in team ) (k.Reward, k.Rounds) = (0, 0);
+			if ( done || s.Stop ) return;
 		}
 
-		void Play( Worker k, IWorld[] games, int firstWorld, int lastWorld )
+		void Play( Worker k, int firstWorld, int lastWorld )
 		{
-			Span<float> p = stackalloc float[actions];
-			Span<float> next = stackalloc float[(lastWorld - firstWorld) * places];
-			var firstPlace = firstWorld * places;
-
-			for ( var t = 0; t <= s.Horizon; t++ )
+			var (here, count) = (new int[BlockSize], 0);
+			var (memory, fresh) = (new float[BlockSize * Remembers], new bool[BlockSize]);
+			for ( var line = firstWorld * places; line < lastWorld * places; line++ )
 			{
-				var count = 0;
-				for ( var world = firstWorld; world < lastWorld; world++ )
+				lines[line].Clear();
+				minds[line].CopyTo( lines[line].Remembered, 0 );
+			}
+			for ( var t = 0; t < s.Horizon; t++ )
+			{
+				count = 0;
+				for ( var line = firstWorld * places; line < lastWorld * places; line++ )
 				{
-					for ( var place = 0; place < places; place++ )
+					var f = lines[line];
+					if ( !worlds[line / places].Playing( line % places ) )
 					{
-						var line = world * places + place;
-						var playing = games[world].Playing( place );
-						if ( t < s.Horizon ) used[line * s.Horizon + t] = playing;
-						if ( !playing ) continue;
-						games[world].Look( place, k.Policy.Input, count * inputs );
-						k.Batch[count++] = line;
+						// Whatever they did last was the end of it, for now
+						if ( f.Steps > 0 && f.Ended[f.Steps - 1] == 0 ) f.Ended[f.Steps - 1] = 2;
+						continue;
 					}
+					worlds[line / places].Look( line % places, k.Policy.Input, count * inputs );
+					var seen = k.Policy.Input.AsSpan( count * inputs, inputs );
+					f.See( seen );
+					Rows.Change<Rescale>( seen, middle, over );
+					worlds[line / places].Wonder( line % places, f.Wondered.AsSpan( f.Steps * Kind.Wonders, Kind.Wonders ) );
+					minds[line].CopyTo( memory, count * Remembers );
+					here[count++] = line;
+					inRound[line] = acted[line] = true;
 				}
-
-				Array.Copy( k.Policy.Input, k.Value.Input, count * inputs );
-				var worth = value.Forward( k.Value, count );
-
-				// One look past the end, to value the rounds still going
-				if ( t == s.Horizon )
-				{
-					next.Clear();
-					for ( var n = 0; n < count; n++ ) next[k.Batch[n] - firstPlace] = worth[n];
-					for ( var line = 0; line < next.Length; line++ ) Estimate( all, (firstPlace + line) * s.Horizon, s.Horizon, next[line], s.Patience );
-					return;
-				}
-
-				var scores = policy.Forward( k.Policy, count );
+				if ( count > 0 ) policy.Forward( k.Policy, count, 1, memory, fresh );
 				for ( var n = 0; n < count; n++ )
 				{
-					var i = k.Batch[n] * s.Horizon + t;
-					var chosen = choices.AsSpan( i * kinds, kinds );
-					logp[i] = 0f;
-					for ( var g = 0; g < kinds; g++ )
-					{
-						var chances = p.Slice( groupStart[g], groups[g] );
-						Softmax( scores.AsSpan( n * actions + groupStart[g], groups[g] ), chances );
-						chosen[g] = (byte)Pick( chances, k.Rng.Float() );
-						logp[i] += MathF.Log( chances[chosen[g]] + 1e-10f );
-					}
-					values[i] = worth[n];
-					Array.Copy( k.Policy.Input, n * inputs, seen, (long)i * inputs, inputs );
-					games[k.Batch[n] / places].Act( k.Batch[n] % places, chosen );
+					var f = lines[here[n]];
+					var chosen = f.Choices.AsSpan( f.Steps * groups.Length, groups.Length );
+					f.LogChances[f.Steps] = Scores.Choose( k.Policy.Output.AsSpan( n * actions, actions ), groups, chosen, 1f, k.Dice );
+					Array.Copy( k.Policy.Remembered, n * Remembers, minds[here[n]], 0, Remembers );
+					worlds[here[n] / places].Act( here[n] % places, chosen );
 				}
-
-				for ( var world = firstWorld; world < lastWorld; world++ ) games[world].Step();
+				for ( var world = firstWorld; world < lastWorld; world++ ) worlds[world].Step();
 				for ( var n = 0; n < count; n++ )
 				{
-					var i = k.Batch[n] * s.Horizon + t;
-					var world = games[k.Batch[n] / places];
-					rewards[i] = world.Reward( k.Batch[n] % places );
-					ended[i] = world.Ended( k.Batch[n] % places );
-					k.Reward += rewards[i];
-					if ( ended[i] ) k.Rounds++;
+					var (f, world, place) = (lines[here[n]], worlds[here[n] / places], here[n] % places);
+					k.Reward += f.Rewards[f.Steps] = world.Reward( place );
+					var ended = world.Ended( place );
+					f.Ended[f.Steps++] = (byte)(ended ? 1 : 0);
+					if ( !ended ) continue;
+					k.Rounds++;
+					inRound[here[n]] = false;
+					Array.Clear( minds[here[n]] );
 				}
-				for ( var world = firstWorld; world < lastWorld; world++ ) games[world].Continue();
-			}
-		}
-	}
-
-	/// <summary>Working space for each thread.</summary>
-	sealed class Team
-	{
-		public readonly Worker[] Workers;
-		public readonly Network.Tape[] PolicyTapes, ValueTapes;
-
-		/// <summary>Each network, with every worker's tape for it and how fast it learns.</summary>
-		public readonly (Network Net, Network.Tape[] Tapes, double[] Lengths, float Pace)[] Nets;
-
-		public Team( Ppo ppo, int size )
-		{
-			var seed = ppo.rng.Next();
-			Workers = Enumerable.Range( 0, size ).Select( w => new Worker
-			{
-				Rng = new Rng( seed + (ulong)w ),
-				Policy = new Network.Tape( ppo.policy, ppo.Memory > 0 ? TogetherSize : BlockSize ),
-				Value = new Network.Tape( ppo.value, ppo.Memory > 0 ? TogetherSize : BlockSize ),
-				Foresight = ppo.foresight is null ? null : new Network.Tape( ppo.foresight, TogetherSize )
-			} ).ToArray();
-			PolicyTapes = Workers.Select( x => x.Policy ).ToArray();
-			ValueTapes = Workers.Select( x => x.Value ).ToArray();
-			Nets = [(ppo.policy, PolicyTapes, new double[ppo.policy.Slices], 1f), (ppo.value, ValueTapes, new double[ppo.value.Slices], 2f)];
-			if ( ppo.foresight is { } f ) Nets = [.. Nets, (f, Workers.Select( x => x.Foresight ).ToArray(), new double[f.Slices], 2f)];
-		}
-	}
-
-	/// <summary>Learn from some experience, going over it a few times. Returns how many decisions were in it.</summary>
-	int Improve( Crew crew, Team team, Experience all, int size, PpoSettings s, float rate, float exploration )
-	{
-		var count = 0;
-		double mean = 0, square = 0;
-		var order = all.Order;
-		for ( var i = 0; i < size; i++ )
-		{
-			if ( !all.Used[i] ) continue;
-			order[count++] = i;
-			mean += all.Advantages[i]; square += all.Advantages[i] * (double)all.Advantages[i];
-		}
-		mean /= count;
-		var average = (float)mean;
-		var deviation = (float)Math.Sqrt( Math.Max( 0, square / count - mean * mean ) ) + 1e-6f;
-
-		for ( var epoch = 0; epoch < s.Epochs; epoch++ )
-		{
-			for ( var i = count - 1; i > 0; i-- ) { var j = (int)(((rng.Next() >> 32) * (ulong)(i + 1)) >> 32); (order[i], order[j]) = (order[j], order[i]); }
-			for ( var start = 0; start + s.BatchSize <= count; start += s.BatchSize )
-			{
-				var from = start;
-				crew.Run( s.BatchSize / BlockSize, ( w, block ) => Learn( team.Workers[w], all, order.AsSpan( from + block * BlockSize, BlockSize ), s.BatchSize, average, deviation, exploration ) );
-				Step( crew, team, rate );
-			}
-		}
-		return count;
-	}
-
-	/// <summary>Change the networks by what every worker has found.</summary>
-	void Step( Crew crew, Team team, float rate )
-	{
-		// Every slice of every network is a job of its own
-		(int Net, int Slice) Find( int n )
-		{
-			var net = 0;
-			while ( n >= team.Nets[net].Net.Slices ) n -= team.Nets[net++].Net.Slices;
-			return (net, n);
-		}
-		var slices = team.Nets.Sum( x => x.Net.Slices );
-		crew.Run( slices, ( _, n ) =>
-		{
-			var (net, slice) = Find( n );
-			team.Nets[net].Lengths[slice] = team.Nets[net].Net.SumSlice( team.Nets[net].Tapes, slice );
-		} );
-		var lengths = team.Nets.Select( x => x.Lengths.Sum() ).ToArray();
-		foreach ( var x in team.Nets ) x.Net.BeginStep();
-		crew.Run( slices, ( _, n ) =>
-		{
-			var (net, slice) = Find( n );
-			team.Nets[net].Net.StepSlice( team.Nets[net].Tapes, slice, rate * team.Nets[net].Pace, lengths[net], 0.5f );
-		} );
-		foreach ( var x in team.Nets ) x.Net.Changed();
-	}
-
-	// Work backwards through one place's decisions to see how much better each went than expected
-	static void Estimate( Experience all, int start, int steps, float next, float patience )
-	{
-		var running = 0f;
-		for ( var i = start + steps - 1; i >= start; i-- )
-		{
-			if ( !all.Used[i] ) { next = running = 0f; continue; }
-			if ( all.Ended[i] ) next = running = 0f;
-			running = all.Rewards[i] + patience * next - all.Values[i] + patience * Lambda * running;
-			all.Advantages[i] = running;
-			all.Returns[i] = running + all.Values[i];
-			next = all.Values[i];
-		}
-	}
-
-	void Learn( Worker k, Experience all, ReadOnlySpan<int> block, int batchSize, float average, float deviation, float exploration )
-	{
-		for ( var n = 0; n < block.Length; n++ )
-			Array.Copy( all.Seen, (long)block[n] * inputs, k.Policy.Input, n * inputs, inputs );
-		Array.Copy( k.Policy.Input, k.Value.Input, block.Length * inputs );
-
-		policy.Forward( k.Policy, block.Length );
-		value.Forward( k.Value, block.Length );
-		Correct( k, all, block, 1f / batchSize, average, deviation, exploration );
-		policy.Backward( k.Policy, block.Length );
-		value.Backward( k.Value, block.Length );
-	}
-
-	/// <summary>Work out how each score and each guess of how good things were should have been different. -1 in the block means nothing's there.</summary>
-	void Correct( Worker k, Experience all, ReadOnlySpan<int> block, float scale, float average, float deviation, float exploration )
-	{
-		var (scores, worth) = (k.Policy.Output, k.Value.Output);
-		Span<float> p = stackalloc float[actions];
-		Span<float> totals = stackalloc float[groups.Length];
-		Span<float> entropies = stackalloc float[groups.Length];
-
-		for ( var n = 0; n < block.Length; n++ )
-		{
-			var i = block[n];
-			if ( i < 0 )
-			{
-				k.Policy.OutputError.AsSpan( n * actions, actions ).Clear();
-				k.Value.OutputError[n] = 0f;
-				continue;
-			}
-			k.Count++;
-			var mine = scores.AsSpan( n * actions, actions );
-			var error = k.Policy.OutputError.AsSpan( n * actions, actions );
-			var now = 0f;
-			for ( var g = 0; g < groups.Length; g++ )
-			{
-				var part = mine.Slice( groupStart[g], groups[g] );
-				var chances = p.Slice( groupStart[g], groups[g] );
-				totals[g] = Softmax( part, chances );
-				entropies[g] = 0f;
-				for ( var o = 0; o < part.Length; o++ ) entropies[g] -= chances[o] * (part[o] - totals[g]);
-				now += part[all.Choices[i * groups.Length + g]] - totals[g];
-			}
-
-			var advantage = (all.Advantages[i] - average) / deviation;
-			var ratio = MathF.Exp( Math.Clamp( now - all.LogChances[i], -10f, 10f ) );
-			var clipped = advantage > 0f ? ratio > 1f + Clip : ratio < 1f - Clip;
-			var push = clipped ? 0f : -advantage * ratio;
-
-			for ( var g = 0; g < groups.Length; g++ )
-			{
-				for ( var o = groupStart[g]; o < groupStart[g] + groups[g]; o++ )
+				for ( var line = firstWorld * places; line < lastWorld * places; line++ )
 				{
-					// d(entropy)/d(score) = -p (log p + entropy)
-					var entropy = exploration * p[o] * (mine[o] - totals[g] + entropies[g]);
-					error[o] = (entropy - push * p[o]) * scale;
+					var (waited, f, world) = (inRound[line] && !acted[line], lines[line], worlds[line / places]);
+					acted[line] = false;
+					if ( !waited || !world.Ended( line % places ) ) continue;
+
+					// It ended without them, perhaps on somebody else's turn, but it's still how their round went
+					var reward = world.Reward( line % places );
+					k.Reward += reward;
+					k.Rounds++;
+					inRound[line] = false;
+					Array.Clear( minds[line] );
+					if ( f.Steps > 0 ) (f.Rewards[f.Steps - 1], f.Ended[f.Steps - 1]) = (f.Rewards[f.Steps - 1] + reward, 1);
+					else Array.Clear( f.Remembered );
 				}
-				error[groupStart[g] + all.Choices[i * groups.Length + g]] += push * scale;
-				k.Entropy += entropies[g];
+				for ( var world = firstWorld; world < lastWorld; world++ ) worlds[world].Continue();
 			}
-
-			var difference = worth[n] - all.Returns[i];
-			k.Value.OutputError[n] = difference * scale;
-			k.ValueLoss += difference * difference;
+			for ( var line = firstWorld * places; line < lastWorld * places; line++ )
+				if ( worlds[line / places].Playing( line % places ) ) worlds[line / places].Look( line % places, lines[line].After, 0 );
+				else if ( lines[line].Steps > 0 && lines[line].Ended[lines[line].Steps - 1] == 0 ) lines[line].Ended[lines[line].Steps - 1] = 2;
 		}
-	}
-
-	/// <summary>Turn scores into chances. Returns the log of their total, so log chance = score - total.</summary>
-	static float Softmax( ReadOnlySpan<float> scores, Span<float> p )
-	{
-		var max = float.MinValue;
-		foreach ( var s in scores ) max = MathF.Max( max, s );
-		var total = 0f;
-		var i = 0;
-		for ( ; i + 4 <= scores.Length; i += 4 )
-		{
-			var e = Vector128.Exp( Vector128.Create( scores.Slice( i, 4 ) ) - Vector128.Create( max ) );
-			e.CopyTo( p.Slice( i, 4 ) );
-			total += Vector128.Sum( e );
-		}
-		for ( ; i < scores.Length; i++ ) total += p[i] = MathF.Exp( scores[i] - max );
-		for ( i = 0; i < scores.Length; i++ ) p[i] /= total;
-		return max + MathF.Log( total );
-	}
-
-	static int Pick( ReadOnlySpan<float> p, float random )
-	{
-		for ( var i = 0; i < p.Length; i++ )
-			if ( (random -= p[i]) < 0f ) return i;
-		return p.Length - 1;
 	}
 }

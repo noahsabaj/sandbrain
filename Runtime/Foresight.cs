@@ -63,8 +63,7 @@ public sealed class Foresight
 			next.AsSpan( 0, senses ).CopyTo( brain.Input );
 			var scores = brain.Think( memory );
 			brain.OnItsMind.CopyTo( thoughts );
-			for ( int g = 0, start = 0; g < choices.Length; start += choices[g++] )
-				did[g] = (byte)Scores.Choose( scores, start, choices[g], 1f, random.NextSingle() );
+			Scores.Choose( scores, choices, did, 1f, random );
 		}
 		return all;
 	}

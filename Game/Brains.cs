@@ -15,11 +15,15 @@ public abstract class SavedBrain
 
 	/// <summary>How many numbers each player remembers from one decision to the next.</summary>
 	public virtual int Memory => 0;
+	public virtual int Notes => 0;
 
 	/// <summary>The network that predicts what they'll sense next, if they look ahead. It's used just as <see cref="Foresight"/> says.</summary>
 	public virtual int[] AheadSizes => null;
 	public virtual float AheadScale => 1f;
 	public virtual string AheadData => "";
+
+	/// <summary>Whether what it predicts still has to be put back to its usual size with <see cref="Middle"/> and <see cref="Spread"/>.</summary>
+	public virtual bool AheadIsScaled => false;
 
 	/// <summary>The usual middle and spread of each number players see.</summary>
 	public abstract float[] Middle { get; }
@@ -29,8 +33,9 @@ public abstract class SavedBrain
 /// <summary>The trained networks in this game.</summary>
 public static class Brains
 {
-	static readonly Dictionary<string, NeuralNet> loaded = new();
-	static readonly Dictionary<string, Foresight> loadedAhead = new();
+	/// <summary>A network that's in use, and what it was made from.</summary>
+	sealed class Loaded { public NeuralNet Net; public Foresight Ahead; public string Data; public RealTimeSince Checked; }
+	static readonly Dictionary<string, Loaded> loaded = new();
 
 	// Networks that weren't there last time, and when that was. One can turn up while the game's running, straight after practice
 	static readonly Dictionary<string, RealTimeSince> missing = new();
@@ -47,21 +52,27 @@ public static class Brains
 	static SavedBrain Look( string name ) => TypeLibrary.GetTypes<SavedBrain>().Where( t => !t.IsAbstract ).Select( t => t.Create<SavedBrain>() ).FirstOrDefault( b => b.Name == name );
 
 	/// <summary>The network for this kind of player, or null if it hasn't been trained. Everyone of the kind shares it.</summary>
-	public static NeuralNet Find( string name )
-	{
-		if ( loaded.TryGetValue( name, out var net ) )
-			return net;
-
-		var saved = Saved( name );
-		return saved is null ? null : loaded[name] = NeuralNet.Load( saved.Sizes, saved.Scale, saved.Data, saved.Memory ).TakeUnscaled( saved.Middle, saved.Spread );
-	}
+	public static NeuralNet Find( string name ) => Get( name )?.Net;
 
 	/// <summary>How this kind of player looks ahead, or null if they never learned to.</summary>
-	public static Foresight FindAhead( string name )
+	public static Foresight FindAhead( string name ) => Get( name )?.Ahead;
+
+	static Loaded Get( string name )
 	{
-		if ( loadedAhead.TryGetValue( name, out var ahead ) )
-			return ahead;
-		var saved = Saved( name );
-		return saved?.AheadSizes is null ? null : loadedAhead[name] = new Foresight( NeuralNet.Load( saved.AheadSizes, saved.AheadScale, saved.AheadData ), saved.Sizes[0], saved.Sizes[^1], saved.Spread );
+		if ( loaded.TryGetValue( name, out var known ) )
+		{
+			// In the editor they may have been trained again since
+			if ( !Application.IsEditor || known.Checked < 2f ) return known;
+			known.Checked = 0f;
+			if ( Look( name ) is not { } now || now.Data == known.Data ) return known;
+		}
+		if ( Saved( name ) is not { } saved ) return null;
+		var made = new Loaded { Data = saved.Data, Checked = 0f, Net = NeuralNet.Load( saved.Sizes, saved.Scale, saved.Data, saved.Memory, saved.Notes ).TakeUnscaled( saved.Middle, saved.Spread ) };
+		if ( saved.AheadSizes is not null )
+		{
+			var ahead = NeuralNet.Load( saved.AheadSizes, saved.AheadScale, saved.AheadData );
+			made.Ahead = new Foresight( saved.AheadIsScaled ? ahead.GiveUnscaled( saved.Middle, saved.Spread ) : ahead, saved.Sizes[0], saved.Sizes[^1], saved.Spread );
+		}
+		return loaded[name] = made;
 	}
 }

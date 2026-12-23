@@ -10,44 +10,15 @@ namespace Sandbrain;
 /// <summary>Has the game played over and over by an <see cref="Explorer"/>, and writes down what came of it.</summary>
 internal sealed class Playtest : Practice.ITester
 {
-	/// <summary>What the playtest program found out by reading the game's code.</summary>
-	public sealed class Settings
-	{
-		/// <summary>Which object the player is, if it isn't obvious.</summary>
-		public string Player { get; set; }
-
-		/// <summary>The most game time one play can take.</summary>
-		public float Seconds { get; set; } = 240f;
-		public Button[] Buttons { get; set; } = [];
-
-		/// <summary>The game's own types, and those of them that read the buttons.</summary>
-		public string[] Types { get; set; } = [];
-		public string[] Readers { get; set; } = [];
-
-		/// <summary>guided, learned, curious or random.</summary>
-		public string Mode { get; set; } = "guided";
-	}
-
-	public sealed class Button
-	{
-		public string Name { get; set; }
-
-		/// <summary>The key people press for it.</summary>
-		public string Key { get; set; }
-
-		/// <summary>The game looks at whether it's down, so it may need holding.</summary>
-		public bool Hold { get; set; }
-
-		/// <summary>Like running or crouching, which are only any use on the move.</summary>
-		public bool WhileMoving { get; set; }
-	}
-
 	public static Playtest Current { get; private set; }
 
 	/// <summary>How often each prompt has been answered, in every play so far.</summary>
 	public readonly Dictionary<string, int> Answered = new();
 
-	public readonly Settings Options;
+	/// <summary>Things that lead to another scene when they're used, by name and place.</summary>
+	public readonly HashSet<string> WaysOut = new();
+
+	public readonly TesterSettings Options;
 	public readonly Facts Facts;
 	public Ground Ground { get; private set; }
 	public Play Play { get; private set; }
@@ -56,11 +27,11 @@ internal sealed class Playtest : Practice.ITester
 	int sent, sentSpots, plays;
 	Scene surveyed;
 
-	Playtest( Settings options ) => (Options, Facts) = (options, new Facts( options.Types ));
+	Playtest( TesterSettings options ) => (Options, Facts) = (options, new Facts( options.Types ));
 
 	internal static void Begin()
 	{
-		if ( Current is not null || !Application.IsHeadless || FileSystem.Data.ReadJsonOrDefault<Settings>( "sandbrain/playtest.json" ) is not { } options )
+		if ( Current is not null || !Application.IsHeadless || FileSystem.Data.ReadJsonOrDefault<TesterSettings>( "sandbrain/playtest.json" ) is not { } options )
 			return;
 		Practice.Tester = Current = new Playtest( options );
 	}
@@ -99,12 +70,12 @@ internal sealed class Playtest : Practice.ITester
 			(Ground.Radius, Ground.Height, Ground.JumpHeight) = (controller.BodyRadius, controller.BodyHeight, MathF.Max( 18f, controller.JumpSpeed * controller.JumpSpeed / (2f * MathF.Max( 1f, scene.PhysicsWorld.Gravity.Length )) - 4f ));
 		Ground.Explore( scene, feet );
 		if ( !again )
-			Post( "place", new
+			Post( "place", new PlaceSent
 			{
-				Start = new[] { feet.x, feet.y, feet.z },
+				Start = [feet.x, feet.y, feet.z],
 				Player = Play.Player.Name,
 				ClosedOff = Ground.ClosedOff( scene ).Select( Numbers ).ToArray(),
-				Names = scene.GetAllObjects( true ).Where( o => o.Name.Length > 1 && o.WorldPosition != Vector3.Zero ).Take( 4000 ).Select( o => new { o.Name, At = Numbers( o.GetBounds().Center ) } ).ToArray()
+				Names = scene.GetAllObjects( true ).Where( o => o.Name.Length > 1 && o.WorldPosition != Vector3.Zero ).Take( 4000 ).Select( o => new Named { Name = o.Name, At = Numbers( o.GetBounds().Center ) } ).ToArray()
 			} );
 	}
 
@@ -114,14 +85,13 @@ internal sealed class Playtest : Practice.ITester
 	{
 		plays++;
 		var spots = Ground?.Spots ?? new();
-		Post( "play", new
+		Post( "play", new PlaySent
 		{
-			Play.Time, Play.Problems, Play.Happened, Play.Began, Play.Falls,
-			Finish = Play.Finish,
+			Time = Play.Time, Problems = Play.Problems, Happened = Play.Happened, Began = Play.Began, Falls = Play.Falls, Finish = Play.Finish,
 			Been = Play.Been.Select( b => new[] { b.Key.Number, MathF.Round( b.Value, 1 ) } ).ToArray(),
 			CouldBe = plays % 5 == 1 ? Facts.CouldBe().Distinct().ToArray() : [],
 			NewMap = sentSpots == 0,
-			Spots = spots.Skip( sentSpots ).Select( s => new { At = Numbers( s.Position ), Ways = s.Ways.Select( w => w.To.Number ).ToArray() } ).ToArray(),
+			Spots = spots.Skip( sentSpots ).Select( s => new SpotSent { At = Numbers( s.Position ), Ways = s.Ways.Select( w => w.To.Number ).ToArray() } ).ToArray(),
 			Tries = spots.Where( s => s.Visits == 0 && s.Tries > 0 ).Select( s => new[] { s.Number, s.Tries } ).ToArray()
 		} );
 		sentSpots = spots.Count;

@@ -13,32 +13,6 @@ sealed partial class Report
 {
 	const float Cell = 32f;
 
-	public sealed class Problem
-	{
-		public string Kind { get; set; }
-		public float Time { get; set; }
-		public float[] Where { get; set; }
-		public string[] State { get; set; }
-		public float[][] Trail { get; set; }
-	}
-	sealed class SpotSent { public int[] At { get; set; } public int[] Ways { get; set; } }
-	sealed class PlaySent
-	{
-		public float Time { get; set; }
-		public Problem[] Problems { get; set; }
-		public Dictionary<string, float> Happened { get; set; }
-		public string[] Began { get; set; }
-		public int Falls { get; set; }
-		public int Finish { get; set; }
-		public float[][] Been { get; set; }
-		public string[] CouldBe { get; set; }
-		public bool NewMap { get; set; }
-		public SpotSent[] Spots { get; set; }
-		public int[][] Tries { get; set; }
-	}
-	sealed class Named { public string Name { get; set; } public int[] At { get; set; } }
-	sealed class PlaceSent { public string Player { get; set; } public float[] Start { get; set; } public int[][] ClosedOff { get; set; } public Named[] Names { get; set; } }
-
 	/// <summary>Somewhere to stand, as every game together knows it.</summary>
 	sealed class Spot
 	{
@@ -59,7 +33,7 @@ sealed partial class Report
 	}
 
 	/// <summary>Something the report says.</summary>
-	public sealed record Finding( string Level, string Title, string Text, float[] Where, float[][][] Trails, string[] Lines );
+	internal sealed record Finding( string Level, string Title, string Text, float[] Where, float[][][] Trails, string[] Lines );
 
 	readonly string title, scene;
 	readonly Dictionary<(int, int, int), Spot> spots = new();
@@ -73,6 +47,9 @@ sealed partial class Report
 
 	public Report( string title, string scene ) => (this.title, this.scene) = (title, scene);
 	public int Plays => plays.Count;
+
+	/// <summary>Other scenes that players have found a way to.</summary>
+	public IEnumerable<string> LedTo => plays.SelectMany( p => p.Happened.Keys ).Where( h => h.StartsWith( PlaySent.WentTo ) ).Select( h => h[PlaySent.WentTo.Length..] ).Distinct();
 	public bool Started => place is not null || plays.Count > 0;
 	public string Progress => $"{plays.Count} plays, {played / 3600:0.0} hours of game time. Been to {Share( spots.Values.Count( s => s.Visits > 0 ), spots.Count )} of the floor, seen {plays.SelectMany( p => p.Happened.Keys ).Distinct().Count()} things happen, {problems.Count} got stuck or fell out";
 
@@ -85,16 +62,17 @@ sealed partial class Report
 	[GeneratedRegex( @"\d+" )] private static partial Regex Numbers();
 
 	/// <summary>Find errors in the engine's own logs, which say what line of code they came from.</summary>
-	public void ReadErrors( string logs, DateTime since )
+	/// <param name="said">Where each of the games' own words are. Every game on this computer writes to the engine's logs, and those say which errors are ours.</param>
+	/// <param name="files">The names of the game's files of code.</param>
+	public void ReadErrors( string logs, DateTime since, string said, HashSet<string> files )
 	{
 		if ( !Directory.Exists( logs ) ) return;
+		var ours = string.Concat( Directory.EnumerateFiles( said, "game*.txt" ).Where( f => File.GetLastWriteTimeUtc( f ) >= since ).Select( Words ) );
 		foreach ( var file in Directory.EnumerateFiles( logs, "sbox-server*.log" ).Where( f => File.GetLastWriteTimeUtc( f ) >= since ) )
 		{
-			string text;
-			using ( var stream = new FileStream( file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite ) )
-			using ( var r = new StreamReader( stream ) ) text = r.ReadToEnd();
-			foreach ( Match m in Error().Matches( text.Replace( "\r", "" ) ) )
+			foreach ( Match m in Error().Matches( Words( file ).Replace( "\r", "" ) ) )
 			{
+				if ( !ours.Contains( $"{m.Groups[1].Value}: {m.Groups[2].Value.Trim()}" ) ) continue;
 				var frames = new List<(string Text, string Place)>();
 				foreach ( var line in m.Groups[3].Value.Split( '\n' ) )
 				{
@@ -106,12 +84,19 @@ sealed partial class Report
 					frames.Add( (f.Groups[1].Value + (own ? $"   {from}:{f.Groups[3].Value}" : ""), own ? $"{from}:{f.Groups[3].Value}" : null) );
 				}
 				var place = frames.Select( f => f.Place ).FirstOrDefault( f => f is not null );
-				if ( frames.Count == 0 ) continue;
+				if ( frames.Count == 0 || (place is not null && !files.Contains( Path.GetFileName( place[..place.LastIndexOf( ':' )] ) )) ) continue;
 				var key = $"{m.Groups[1].Value} {place ?? Numbers().Replace( m.Groups[2].Value, "#" )}";
 				if ( !errors.TryGetValue( key, out var e ) )
 					e = (0, $"{m.Groups[1].Value}{(place is null ? "" : $" in {place}")}", m.Groups[2].Value.Trim(), frames.Select( f => f.Text ).Take( 6 ).ToArray());
 				errors[key] = e with { Count = e.Count + 1 };
 			}
+		}
+
+		static string Words( string file )
+		{
+			using var stream = new FileStream( file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite );
+			using var r = new StreamReader( stream );
+			return r.ReadToEnd();
 		}
 	}
 
@@ -126,7 +111,8 @@ sealed partial class Report
 		return any;
 	}
 
-	static T Read<T>( string file ) where T : class => Games.Take( file ) is { } bytes ? JsonSerializer.Deserialize<T>( bytes.AsSpan( 4 ) ) : null;
+	T Read<T>( string file ) where T : class => Games.Take( file, ref room ) is > 0 and var size ? JsonSerializer.Deserialize<T>( room.AsSpan( 4, size - 4 ) ) : null;
+	byte[] room;
 
 	void Add( PlaySent p, string game )
 	{
@@ -162,20 +148,10 @@ sealed partial class Report
 		if ( map.Judged != map.Spots.Count )
 		{
 			map.Judged = map.Spots.Count;
-			var into = new List<int>[map.Spots.Count];
-			for ( var i = 0; i < into.Length; i++ ) into[i] = new();
+			var into = map.Spots.Select( _ => new List<int>() ).ToArray();
 			for ( var i = 0; i < into.Length; i++ )
 				foreach ( var way in map.Ways[i].Where( w => w < into.Length ) ) into[way].Add( i );
 			// The main part of the level is the biggest piece you can go all round. Some games start you off outside it
-			static HashSet<int> Spread( int from, Func<int, IEnumerable<int>> ways )
-			{
-				var all = new HashSet<int> { from };
-				var next = new Queue<int>( all );
-				while ( next.TryDequeue( out var i ) )
-					foreach ( var to in ways( i ) )
-						if ( all.Add( to ) ) next.Enqueue( to );
-				return all;
-			}
 			var random = new Random( 1 );
 			var (back, biggest) = (new HashSet<int>(), 0);
 			for ( var attempt = 0; attempt < 8; attempt++ )
@@ -199,37 +175,31 @@ sealed partial class Report
 
 	// --- Making sense of it ---
 
-	/// <summary>Spots that touch each other, in groups, biggest first.</summary>
-	static List<List<T>> Together<T>( IEnumerable<T> all, Func<T, int[]> at )
+	/// <summary>Everything that can be got to from somewhere.</summary>
+	static HashSet<T> Spread<T>( T from, Func<T, IEnumerable<T>> ways )
 	{
-		var left = all.GroupBy( s => ((int)MathF.Floor( at( s )[0] / Cell ), (int)MathF.Floor( at( s )[1] / Cell )) ).ToDictionary( g => g.Key, g => g.ToList() );
-		var groups = new List<List<T>>();
+		var all = new HashSet<T> { from };
+		var next = new Queue<T>( all );
+		while ( next.TryDequeue( out var i ) )
+			foreach ( var to in ways( i ) )
+				if ( all.Add( to ) ) next.Enqueue( to );
+		return all;
+	}
+
+	/// <summary>Spots that touch each other, in groups, biggest first.</summary>
+	static List<List<int[]>> Together( IEnumerable<int[]> all )
+	{
+		static (int X, int Y) Column( int[] at ) => ((int)MathF.Floor( at[0] / Cell ), (int)MathF.Floor( at[1] / Cell ));
+		var left = all.ToHashSet();
+		var columns = left.ToLookup( Column );
+		var groups = new List<List<int[]>>();
 		while ( left.Count > 0 )
 		{
-			var first = left.First();
-			var start = first.Value[^1];
-			Take( first.Key, start );
-			var group = new List<T> { start };
-			for ( var i = 0; i < group.Count; i++ )
-			{
-				var p = at( group[i] );
-				for ( var x = -1; x <= 1; x++ )
-					for ( var y = -1; y <= 1; y++ )
-					{
-						var key = ((int)MathF.Floor( p[0] / Cell ) + x, (int)MathF.Floor( p[1] / Cell ) + y);
-						if ( !left.TryGetValue( key, out var here ) ) continue;
-						foreach ( var s in here.Where( s => Math.Abs( at( s )[2] - p[2] ) < 50 ).ToArray() ) { Take( key, s ); group.Add( s ); }
-					}
-			}
-			groups.Add( group );
+			var group = Spread( left.First(), p => Enumerable.Range( 0, 9 ).SelectMany( n => columns[(Column( p ).X + n % 3 - 1, Column( p ).Y + n / 3 - 1)] ).Where( s => Math.Abs( s[2] - p[2] ) < 50 ) );
+			left.ExceptWith( group );
+			groups.Add( group.ToList() );
 		}
 		return groups.OrderByDescending( g => g.Count ).ToList();
-
-		void Take( (int, int) key, T s )
-		{
-			left[key].Remove( s );
-			if ( left[key].Count == 0 ) left.Remove( key );
-		}
 	}
 
 	static float[] Middle( IEnumerable<int[]> all )
@@ -253,6 +223,9 @@ sealed partial class Report
 		return near is null ? spot : $"{spot}, near \"{near}\"";
 	}
 
+	static bool Close( IReadOnlyList<float> a, IReadOnlyList<float> b, float across, float up ) => Math.Abs( a[0] - b[0] ) < across && Math.Abs( a[1] - b[1] ) < across && Math.Abs( a[2] - b[2] ) < up;
+	static float[] Real( int[] at ) => at.Select( x => (float)x ).ToArray();
+	static (string What, string Is) Split( string fact ) => (fact[..fact.IndexOf( " = " )], fact[(fact.IndexOf( " = " ) + 3)..]);
 	static string Times( int n ) => n == 1 ? "once" : n == 2 ? "twice" : $"{n:N0} times";
 	static string Size( int cells ) => $"{cells * Cell * Cell / 1550f:0} m²";
 
@@ -280,45 +253,46 @@ sealed partial class Report
 				var first = left[0].Problem;
 				// Losing the controls has to do with what had just happened, and not with where they were standing
 				var news = kind.Key == "Controls do nothing" ? first.State.Where( f => !place_start( f ) ).ToHashSet() : [];
-				var alike = left.Where( p => first.Where is null || news.Overlaps( p.Problem.State ) || (p.Problem.Where is { } w && Math.Abs( w[0] - first.Where[0] ) < 130 && Math.Abs( w[1] - first.Where[1] ) < 130 && Math.Abs( w[2] - first.Where[2] ) < 130) ).ToList();
+				var alike = left.Where( p => first.Where is null || news.Overlaps( p.Problem.State ) || (p.Problem.Where is { } w && Close( w, first.Where, 130, 130 )) ).ToList();
 				left = left.Except( alike ).ToList();
 				if ( first.Where is not null )
-					first = alike.MaxBy( a => alike.Count( b => a.Problem.Where is { } p && b.Problem.Where is { } q && Math.Abs( p[0] - q[0] ) < 60 && Math.Abs( p[1] - q[1] ) < 60 ) ).Problem;
+					first = alike.MaxBy( a => alike.Count( b => a.Problem.Where is { } p && b.Problem.Where is { } q && Close( p, q, 60, 130 ) ) ).Problem;
 				var always = alike.Select( a => a.Problem.State.AsEnumerable() ).Aggregate( ( a, b ) => a.Intersect( b ) ).Where( f => !place_start( f ) ).Take( 8 ).ToArray();
 				all.Add( new( "Broken", first.Where is null ? kind.Key : $"{kind.Key} at {Near( first.Where )}",
-					$"{explain.GetValueOrDefault( kind.Key )} It happened in {Times( alike.Count )[..].Replace( " times", "" ).Replace( "once", "1" ).Replace( "twice", "2" )} of {plays.Count:N0} plays, usually {alike.Select( a => a.Problem.Time ).Order().ElementAt( alike.Count / 2 ):0} seconds in.",
+					$"{explain.GetValueOrDefault( kind.Key )} It happened in {alike.Count:N0} of {plays.Count:N0} plays, usually {alike.Select( a => a.Problem.Time ).Order().ElementAt( alike.Count / 2 ):0} seconds in.",
 					first.Where, alike.Take( 12 ).Select( a => a.Problem.Trail ).ToArray(), always.Length > 0 ? ["Each time:", .. always] : [] ) );
 			}
 		}
 		bool place_start( string fact ) => plays.Count > 0 && plays.All( p => p.Began.Contains( fact ) );
 
-		foreach ( var trap in Together( spots.Values.Where( s => s.NoWayBack ), s => s.At ) )
+		var by = spots.Values.ToDictionary( s => s.At );
+		foreach ( var trap in Together( spots.Values.Where( s => s.NoWayBack ).Select( s => s.At ) ) )
 		{
-			var (entered, trapped) = (trap.Max( s => s.Entered ), trap.Max( s => s.Trapped ));
+			var (entered, trapped, where) = (trap.Max( s => by[s].Entered ), trap.Max( s => by[s].Trapped ), Middle( trap ));
 			if ( entered < 2 || trapped < entered * 0.8 ) continue;
-			var where = Middle( trap.Select( s => s.At ) );
 			all.Add( new( entered >= 3 ? "Broken" : "Look at", $"No way back from {Near( where )}", $"Players can get in here but there's no walking or jumping out ({Size( trap.Count )}). {entered:N0} went in, and {(trapped == entered ? "none of them" : $"only {entered - trapped}")} came back. If that's how the level is meant to go, ignore this.", where, null, [] ) );
 		}
 
-		foreach ( var part in Together( spots.Values.Where( s => s.Visits == 0 ), s => s.At ).Where( g => g.Count >= 6 ).Take( 8 ) )
+		foreach ( var part in Together( spots.Values.Where( s => s.Visits == 0 ).Select( s => s.At ) ).Where( g => g.Count >= 6 ).Take( 8 ) )
 		{
-			var where = Middle( part.Select( s => s.At ) );
-			var tries = part.Sum( s => s.Tries );
-			all.Add( new( tries > 5 ? "Look at" : "Never found", $"Nobody reached {Near( where )}", $"{Size( part.Count )} of floor that looks possible to walk to. {(tries > 0 ? $"Players set out for it {Times( tries )} and never got there, so something may be in the way." : "Nobody tried, so more time may find it.")}", where, null, [] ) );
+			var (where, tries) = (Middle( part ), part.Sum( s => by[s].Tries ));
+			// It takes a lot of tries to say that about somewhere big, because most of it's a long way off
+			var blocked = tries > 5 && tries * 50 > part.Count;
+			all.Add( new( blocked ? "Look at" : "Never found", $"Nobody reached {Near( where )}", $"{Size( part.Count )} of floor that looks possible to walk to. {(blocked ? $"Players set out for it {Times( tries )} and never got there, so something may be in the way." : tries > 0 ? $"Players set out for it {Times( tries )} without getting there. More time may find it." : "Nobody tried, so more time may find it.")}", where, null, [] ) );
 		}
 		if ( place is not null )
-			foreach ( var part in Together( place.ClosedOff.Where( p => !spots.Values.Any( s => s.Visits > 0 && Math.Abs( s.At[0] - p[0] ) < 40 && Math.Abs( s.At[1] - p[1] ) < 40 && Math.Abs( s.At[2] - p[2] ) < 40 ) ), p => p ).Where( g => g.Count >= 8 ).Take( 8 ) )
+			foreach ( var part in Together( place.ClosedOff.Where( p => !spots.Values.Any( s => s.Visits > 0 && Close( Real( s.At ), Real( p ), 40, 40 ) ) ) ).Where( g => g.Count >= 8 ).Take( 8 ) )
 			{
 				var where = Middle( part );
 				all.Add( new( "Look at", $"No way into {Near( where )}", $"{Size( part.Count )} of floor under a roof, with no way to walk or jump there from the start.", where, null, [] ) );
 			}
 
-		var never = couldBe.Where( c => !seen.Contains( c ) ).GroupBy( c => c[..c.IndexOf( " = " )] ).ToList();
-		foreach ( var m in never.Where( m => !m.First().EndsWith( "true" ) && !m.First().EndsWith( "false" ) ) )
-			all.Add( new( "Never found", $"{m.Key} was never {string.Join( " or ", m.Select( x => x[(x.IndexOf( " = " ) + 3)..].Replace( "some ", "" ) ) )}", $"It could be, going by the code, but it never happened in {plays.Count:N0} plays. Either it's hard to get to, or nothing sets it.", null, null, [] ) );
-		var flags = never.Where( m => m.First().EndsWith( "true" ) || m.First().EndsWith( "false" ) ).SelectMany( m => m ).ToArray();
+		var never = couldBe.Where( c => !seen.Contains( c ) ).Select( Split ).GroupBy( c => c.What ).ToLookup( m => m.First().Is is "true" or "false" );
+		foreach ( var m in never[false] )
+			all.Add( new( "Never found", $"{m.Key} was never {string.Join( " or ", m.Select( x => x.Is.Replace( "some ", "" ) ) )}", $"It could be, going by the code, but it never happened in {plays.Count:N0} plays. Either it's hard to get to, or nothing sets it.", null, null, [] ) );
+		var flags = never[true].SelectMany( m => m.Select( x => $"{x.What} was never {x.Is}" ) ).ToArray();
 		if ( flags.Length > 0 )
-			all.Add( new( "Never found", $"{flags.Length} thing{(flags.Length == 1 ? "" : "s")} never changed", "These were the same in every play from beginning to end. Something that's switched off or destroyed at the moment it changes would be missed.", null, null, flags.Select( f => f.EndsWith( "true" ) ? $"{f[..f.IndexOf( " = " )]} was never true" : $"{f[..f.IndexOf( " = " )]} was never false" ).ToArray() ) );
+			all.Add( new( "Never found", $"{flags.Length} thing{(flags.Length == 1 ? "" : "s")} never changed", "These were the same in every play from beginning to end. Something that's switched off or destroyed at the moment it changes would be missed.", null, null, flags ) );
 
 		var order = new[] { "Broken", "Look at", "Never found" };
 		return all.OrderBy( f => Array.IndexOf( order, f.Level ) ).ToList();

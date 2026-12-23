@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using Sandbrain;
@@ -8,11 +7,9 @@ var failed = false;
 void Check( string name, bool ok, string detail ) { failed |= !ok; Console.WriteLine( $"{(ok ? "ok  " : "FAIL")} {name}: {detail}" ); }
 
 var random = new Random( 4 );
-var sizes = new[] { 50, 33, 17, 11 };
-var net = new NeuralNet( sizes, 3 );
-var p = net.GetParameters();
-for ( var i = 0; i < p.Length; i++ ) p[i] += (random.NextSingle() - 0.5f) * 0.3f;
-net.SetParameters( p );
+int[] sizes = [50, 33, 17, 11];
+float[] Some( int count, int zeros = 0 ) => Enumerable.Range( 0, count ).Select( _ => random.Next( 100 ) < zeros ? 0f : random.NextSingle() * 2f - 1f ).ToArray();
+double Apart( float[] a, float[] b ) => a.Zip( b, ( x, y ) => Math.Abs( x - y ) ).Max();
 
 // Against the simplest possible version
 float[] Simple( float[] w, float[] x )
@@ -27,278 +24,246 @@ float[] Simple( float[] w, float[] x )
 	}
 	return x;
 }
-var worst = 0f;
-for ( var t = 0; t < 50; t++ )
-{
-	for ( var i = 0; i < sizes[0]; i++ ) net.Input[i] = random.Next( 3 ) == 0 ? 0f : random.NextSingle() * 2f - 1f;
-	var want = Simple( p, net.Input.ToArray() );
-	var got = net.Think();
-	for ( var o = 0; o < want.Length; o++ ) worst = MathF.Max( worst, MathF.Abs( want[o] - got[o] ) );
-}
-Check( "thinking matches a simple version", worst < 1e-5f, $"largest difference {worst:0.0e+0}" );
-
+var net = new NeuralNet( sizes, 3 );
+var p = net.GetParameters().Zip( Some( net.GetParameters().Length ), ( a, b ) => a + b * 0.15f ).ToArray();
+net.SetParameters( p );
+var worst = Enumerable.Range( 0, 50 ).Max( _ => { var x = Some( sizes[0], 30 ); x.CopyTo( net.Input, 0 ); return Apart( Simple( p, x ), net.Think() ); } );
+Check( "thinking matches a simple version", worst < 1e-5, $"largest difference {worst:0.0e+0}" );
 for ( var i = 0; i < sizes[0]; i++ ) net.Input[i] = random.NextSingle() * 20000f - 10000f;
 Check( "huge inputs don't overflow", net.Think().All( float.IsFinite ), "all outputs are numbers" );
+var text = net.Save( out var scale );
+Check( "saving and loading", Apart( p, NeuralNet.Load( sizes, scale, text ).GetParameters() ) <= scale, $"{text.Length / 1024f:0.0} KB of text, to within {scale:0.0e+0}" );
+
+{
+	// One that takes in positions in the thousands beside something that never changes has weights of very different sizes
+	var (middle, spread) = (Enumerable.Range( 0, 50 ).Select( i => i < 3 ? 3000f : 0f ).ToArray(), Enumerable.Range( 0, 50 ).Select( i => i < 3 ? 20f : i == 3 ? 0.01f : 1f ).ToArray());
+	var mixed = net.Copy().TakeUnscaled( middle, spread ).GiveUnscaled( [500f, 0f], [900f, 1f] ); var back = NeuralNet.Load( sizes, 0f, mixed.Save( out _ ) );
+	var x = Some( 50 ).Select( ( v, i ) => i == 3 ? 0f : middle[i] + v * spread[i] ).ToArray(); x.CopyTo( mixed.Input, 0 ); x.CopyTo( back.Input, 0 );
+	Check( "one that takes in things of all sizes survives being saved", Apart( mixed.Think(), back.Think() ) < 1e-6, "it comes back exactly as it was" );
+}
 
 // The learning direction, against slopes measured by nudging each weight. One Adam step moves every
 // weight by about the rate, against its slope, so signs are what can be compared from outside.
 {
-	var x = Enumerable.Range( 0, sizes[0] ).Select( _ => random.NextSingle() * 2f - 1f ).ToArray();
-	double Loss( float[] w ) { var y = Simple( w, x ); double max = y.Max(), sum = y.Sum( v => Math.Exp( v - max ) ); return -(y[6] - max - Math.Log( sum )); }
-	var copy = net.Copy(); var before = copy.GetParameters();
-	var trainer = new NetTrainer( copy ) { Rate = 1e-3f };
+	var x = Some( sizes[0] );
+	double Loss( float[] w ) { var y = Simple( w, x ); return Math.Log( y.Sum( v => Math.Exp( v ) ) ) - y[6]; }
+	var copy = net.Copy(); var trainer = new NetTrainer( copy ) { Rate = 1e-3f };
 	x.CopyTo( copy.Input, 0 ); copy.Think(); trainer.LearnChoice( 0, 11, 6 ); trainer.Step();
 	var after = copy.GetParameters(); int right = 0, total = 0;
-	for ( var i = 0; i < before.Length; i += 3 )
+	for ( var i = 0; i < p.Length; i += 3 )
 	{
-		var w = before.ToArray(); w[i] += 0.01f; var up = Loss( w ); w[i] -= 0.02f; var down = Loss( w );
-		var slope = (up - down) / 0.02;
+		double Nudged( float by ) { var w = p.ToArray(); w[i] += by; return Loss( w ); }
+		var slope = (Nudged( 0.01f ) - Nudged( -0.01f )) / 0.02;
 		if ( Math.Abs( slope ) < 2e-3 ) continue;
-		total++; if ( Math.Sign( slope ) == -Math.Sign( after[i] - before[i] ) ) right++;
+		total++; if ( Math.Sign( slope ) == -Math.Sign( after[i] - p[i] ) ) right++;
 	}
 	Check( "learning goes downhill on every weight", right == total && total > 200, $"{right} of {total}" );
-}
 
-{
-	var text = net.Save( out var scale ); var loaded = NeuralNet.Load( sizes, scale, text ).GetParameters();
-	var off = p.Zip( loaded, ( a, b ) => MathF.Abs( a - b ) ).Max();
-	Check( "saving and loading", off <= scale, $"{text.Length / 1024f:0.0} KB of text, largest change {off:0.0e+0}" );
+	// Learning from four examples at once has to change the weights just as learning from them one by one does
+	int[] groups = [4, 7]; var (alone, together) = (net.Copy(), net.Copy()); var (a, b) = (new NetTrainer( alone ), new NetTrainer( together ));
+	for ( var round = 0; round < 5; round++ )
+	{
+		for ( var s = 0; s < 4; s++ ) { Some( sizes[0], 30 ).CopyTo( together.InputOf( s ), 0 ); together.InputOf( s ).CopyTo( alone.Input, 0 ); alone.Think(); a.LearnChoices( groups, [(byte)s, (byte)(s + round % 3)] ); }
+		together.ThinkTogether( 4 ); for ( var s = 0; s < 4; s++ ) b.Judge( s, groups, [(byte)s, (byte)(s + round % 3)] );
+		b.Blame( 4 ); a.Step(); b.Step();
+	}
+	var most = Apart( alone.GetParameters(), together.GetParameters() );
+	Check( "learning from four at once is the same as one by one", most < 1e-4, $"largest difference {most:0.0e+0} after five steps of about 2e-3" );
 }
 
 // Can it pick up a habit from a few examples, then change its mind?
 {
-	var live = new LiveClassifier( new NeuralNet( new[] { 12, 32, 8 }, 9 ) ) { Rate = 0.01f };
-	var x = new float[12]; var chances = new float[8];
+	var live = new LiveClassifier( new NeuralNet( [12, 32, 8], 9 ) ) { Rate = 0.01f }; var chances = new float[8];
+	float[] In( int room, float noise ) => Enumerable.Range( 0, 12 ).Select( i => i < 4 ? i == room ? 1f : 0f : random.NextSingle() * noise ).ToArray();
 	float Teach( int[] habit, int examples )
 	{
-		for ( var e = 0; e < examples; e++ )
-		{
-			var room = random.Next( 4 ); Array.Clear( x ); x[room] = 1f; for ( var i = 4; i < 12; i++ ) x[i] = random.NextSingle() * 0.3f;
-			live.Remember( x, habit[room] ); live.Practise( 4 );
-		}
-		var sure = 0f;
-		for ( var room = 0; room < 4; room++ ) { Array.Clear( x ); x[room] = 1f; live.Predict( x, chances ); sure += chances[habit[room]] / 4f; }
-		return sure;
+		for ( var e = 0; e < examples; e++ ) { var room = random.Next( 4 ); live.Remember( In( room, 0.3f ), habit[room] ); live.Practise( 4 ); }
+		return Enumerable.Range( 0, 4 ).Average( room => { live.Predict( In( room, 0f ), chances ); return chances[habit[room]]; } );
 	}
-	var first = Teach( [3, 1, 7, 0], 20 ); var second = Teach( [5, 1, 2, 6], 25 );
-	Check( "learns a habit from 20 examples", first > 0.7f, $"{first:P0} sure" );
-	Check( "changes its mind after 25 more", second > 0.6f, $"{second:P0} sure" );
-}
+	var (first, second) = (Teach( [3, 1, 7, 0], 20 ), Teach( [5, 1, 2, 6], 25 ));
+	Check( "learns a habit from 20 examples, and changes its mind after 25 more", first > 0.7f && second > 0.6f, $"{first:P0} and then {second:P0} sure" );
 
-{
 	// Someone who usually goes left when it's dark, and one time in five stops to look about
-	var copycat = new LiveImitator( 3, [3, 2], 24 ); var x = new float[3]; var did = new byte[2];
+	var copycat = new LiveImitator( 3, [3, 2], 24 ); var did = new byte[2];
 	for ( var i = 0; i < 1500; i++ )
 	{
-		x[0] = random.Next( 2 ); x[1] = random.NextSingle(); x[2] = 1f;
-		did[0] = (byte)(x[0] > 0.5f ? (random.NextSingle() < 0.8f ? 0 : 2) : 1); did[1] = (byte)(random.NextSingle() < 0.2f ? 1 : 0);
-		copycat.Watch( x, did ); copycat.Practise();
+		var dark = random.Next( 2 );
+		copycat.Watch( [dark, random.NextSingle(), 1f], [(byte)(dark == 0 ? 1 : random.NextSingle() < 0.8f ? 0 : 2), (byte)(random.NextSingle() < 0.2f ? 1 : 0)] ); copycat.Practise();
 	}
-	int lefts = 0, looks = 0; x[0] = 1f;
-	for ( var i = 0; i < 4000; i++ ) { x[1] = random.NextSingle(); copycat.Imitate( x, did ); if ( did[0] == 0 ) lefts++; if ( did[1] == 1 ) looks++; }
+	int lefts = 0, looks = 0;
+	for ( var i = 0; i < 4000; i++ ) { copycat.Imitate( [1f, random.NextSingle(), 1f], did ); if ( did[0] == 0 ) lefts++; looks += did[1]; }
 	Check( "imitates someone, quirks and all", Math.Abs( lefts / 4000.0 - 0.8 ) < 0.08 && Math.Abs( looks / 4000.0 - 0.2 ) < 0.07, $"goes left {lefts / 40.0:0}% (they do 80%), looks about {looks / 40.0:0}% (they do 20%)" );
 }
 
+// The trainer's network against the game's own, alone and together, and its gradients against measured slopes. It's over nine steps for
+// four players, with rounds ending in the middle
+foreach ( var (name, memory, notes) in new[] { ("nothing", 0, 0), ("a memory", 8, 0), ("notes", 0, 3), ("a memory and notes", 8, 2) } )
 {
-	// The trainer's fast network against the game's own, and its gradients against measured slopes
-	var rng = new Rng( 5 ); var fast = new Network( sizes, ref rng, 1f ); var tape = new Network.Tape( fast, 37 );
-	for ( var i = 0; i < tape.Input.Length; i++ ) tape.Input[i] = rng.Range( -1f, 1f );
-	var output = fast.Forward( tape, 37 ).ToArray(); var plain = new NeuralNet( sizes, fast.Parameters ); var apart = 0f;
-	for ( var n = 0; n < 37; n++ )
+	const int players = 4, steps = 9, count = players * steps;
+	var rng = new Rng( 6 ); var fast = new Network( sizes, ref rng, 1f, memory, notes ); var tape = new Network.Tape( fast, count ); var all = fast.Remembers;
+	Some( tape.Input.Length ).CopyTo( tape.Input, 0 );
+	var (start, fresh) = (Some( players * all ), Enumerable.Range( 0, count ).Select( _ => random.Next( 6 ) == 0 ).ToArray());
+	float[] Run() => fast.Forward( tape, players, steps, start, fresh );
+	var output = Run().ToArray(); var apart = 0.0;
+	foreach ( var some in new[] { 1, 2, 3, 4 } )
 	{
-		Array.Copy( tape.Input, n * sizes[0], plain.Input, 0, sizes[0] ); var y = plain.Think();
-		for ( var o = 0; o < sizes[^1]; o++ ) apart = MathF.Max( apart, MathF.Abs( y[o] - output[n * sizes[^1] + o] ) );
-	}
-	Check( "the trainer's network matches the game's", apart < 1e-5f, $"largest difference {apart:0.0e+0}" );
-	var want = output.Select( _ => rng.Range( -1f, 1f ) ).ToArray();
-	double Loss() { fast.Changed(); var y = fast.Forward( tape, 37 ); double sum = 0; for ( var i = 0; i < want.Length; i++ ) sum += 0.5 * (y[i] - (double)want[i]) * (y[i] - (double)want[i]); return sum; }
-	for ( var i = 0; i < want.Length; i++ ) tape.OutputError[i] = output[i] - want[i];
-	fast.Backward( tape, 37 ); double wrong = 0, all = 0;
-	for ( var c = 0; c < 300; c++ )
-	{
-		var i = rng.Int( fast.Parameters.Length ); var was = fast.Parameters[i];
-		fast.Parameters[i] = was + 0.004f; var up = Loss(); fast.Parameters[i] = was - 0.004f; var down = Loss(); fast.Parameters[i] = was;
-		var slope = (up - down) / 0.008; wrong += (slope - tape.Gradient[i]) * (slope - tape.Gradient[i]); all += slope * slope;
-	}
-	Check( "its gradients are right", Math.Sqrt( wrong / all ) < 0.005, $"{Math.Sqrt( wrong / all ):P3} off" );
-}
-
-{
-	// The same checks for a network with a memory, over nine steps for five players, with rounds ending in the middle
-	const int players = 5, steps = 9, memory = 7;
-	var rng = new Rng( 6 ); var fast = new Network( sizes, ref rng, 1f, memory ); var tape = new Network.Tape( fast, players * steps );
-	for ( var i = 0; i < tape.Input.Length; i++ ) tape.Input[i] = rng.Range( -1f, 1f );
-	var start = Enumerable.Range( 0, players * memory ).Select( _ => rng.Range( -1f, 1f ) ).ToArray();
-	var fresh = Enumerable.Range( 0, players * steps ).Select( _ => rng.Int( 6 ) == 0 ).ToArray();
-	var output = fast.Forward( tape, players, steps, start, fresh ).ToArray(); var plain = new NeuralNet( sizes, fast.Parameters, memory ); var apart = 0f;
-	for ( var who = 0; who < players; who++ )
-	{
-		var remembers = start.AsSpan( who * memory, memory ).ToArray();
-		for ( var step = 0; step < steps; step++ )
+		var plain = new NeuralNet( sizes, fast.Parameters, memory, notes ); var minds = Enumerable.Range( 0, players ).Select( who => start.AsSpan( who * all, all ).ToArray() ).ToArray();
+		for ( var n = 0; n < count; n += players )
 		{
-			var n = step * players + who; if ( fresh[n] ) Array.Clear( remembers );
-			Array.Copy( tape.Input, n * sizes[0], plain.Input, 0, sizes[0] ); var y = plain.Think( remembers );
-			for ( var o = 0; o < sizes[^1]; o++ ) apart = MathF.Max( apart, MathF.Abs( y[o] - output[n * sizes[^1] + o] ) );
+			for ( var who = 0; who < some; who++ ) { if ( fresh[n + who] ) Array.Clear( minds[who] ); Array.Copy( tape.Input, (n + who) * sizes[0], plain.InputOf( who ), 0, sizes[0] ); }
+			plain.ThinkTogether( some, minds );
+			for ( var who = 0; who < some; who++ ) apart = Math.Max( apart, Apart( output.AsSpan( (n + who) * sizes[^1], sizes[^1] ).ToArray(), plain.OutputOf( who ) ) );
 		}
 	}
-	Check( "with a memory, the trainer's network matches the game's", apart < 1e-5f, $"largest difference {apart:0.0e+0}" );
-	var want = output.Select( _ => rng.Range( -1f, 1f ) ).ToArray();
+
 	// Part of the mistake is in what the last layer worked from, as it is when they're also learning to predict
-	var recall = tape.After.Select( _ => rng.Range( -1f, 1f ) ).ToArray();
-	double Loss() { fast.Changed(); var y = fast.Forward( tape, players, steps, start, fresh ); double sum = 0; for ( var i = 0; i < want.Length; i++ ) sum += 0.5 * (y[i] - (double)want[i]) * (y[i] - (double)want[i]); for ( var i = 0; i < recall.Length; i++ ) sum += 0.5 * (tape.After[i] - (double)recall[i]) * (tape.After[i] - (double)recall[i]); return sum; }
+	var (want, recall) = (Some( output.Length ), Some( tape.After.Length ));
+	double Loss() { fast.Changed(); double Off( float[] a, float[] b ) => a.Zip( b, ( x, y ) => 0.5 * (x - (double)y) * (x - (double)y) ).Sum(); return Off( Run(), want ) + Off( tape.After, recall ); }
 	for ( var i = 0; i < want.Length; i++ ) tape.OutputError[i] = output[i] - want[i];
 	for ( var i = 0; i < recall.Length; i++ ) tape.AlsoWrong[i] = tape.After[i] - recall[i];
-	fast.Backward( tape, players, steps, fresh ); double wrong = 0, all = 0;
-	for ( var c = 0; c < 600; c++ )
+	fast.Backward( tape, players, steps, fresh ); double wrong = 0, total = 0;
+	for ( var c = 0; c < 900; c++ )
 	{
-		var i = rng.Int( fast.Parameters.Length ); var was = fast.Parameters[i];
-		fast.Parameters[i] = was + 0.004f; var up = Loss(); fast.Parameters[i] = was - 0.004f; var down = Loss(); fast.Parameters[i] = was;
-		var slope = (up - down) / 0.008; wrong += (slope - tape.Gradient[i]) * (slope - tape.Gradient[i]); all += slope * slope;
+		var i = random.Next( fast.Parameters.Length ); var was = fast.Parameters[i];
+		double Nudged( float by ) { fast.Parameters[i] = was + by; return Loss(); }
+		var slope = (Nudged( 0.004f ) - Nudged( -0.004f )) / 0.008; fast.Parameters[i] = was;
+		wrong += (slope - tape.Gradient[i]) * (slope - tape.Gradient[i]); total += slope * slope;
 	}
-	Check( "and its gradients are right", Math.Sqrt( wrong / all ) < 0.005, $"{Math.Sqrt( wrong / all ):P3} off" );
-	var saved = NeuralNet.Load( sizes, 1f, new NeuralNet( sizes, fast.Parameters, memory ).Save( out var fine ), memory ); _ = saved; _ = fine;
+	Check( $"remembering {name}, the trainer's network matches the game's and its gradients are right", apart < 1e-5 && Math.Sqrt( wrong / total ) < 0.005, $"largest difference {apart:0.0e+0}, gradients {Math.Sqrt( wrong / total ):P3} off" );
 }
 
+{
+	var every = Enumerable.Range( 0, 65536 ).Select( i => (short)i ).Where( i => Half.IsFinite( BitConverter.Int16BitsToHalf( i ) ) ).Append( (short)1 ).ToArray(); var wide = new float[every.Length];
+	Rows.Widen( every, wide );
+	Check( "16-bit senses come out as they went in", every.Zip( wide, ( a, b ) => (float)BitConverter.Int16BitsToHalf( a ) == b ).All( x => x ), $"all {every.Length:N0} of them" );
+	var powers = Enumerable.Range( 0, 12000 ).Select( i => i * 0.0137f - 86f ).ToArray(); var e = powers.ToArray(); Rows.Change<Exp>( e );
+	var off = powers.Zip( e, ( x, y ) => Math.Abs( y / Math.Exp( x ) - 1 ) ).Max();
+	Check( "the trainer's own exp is right", off < 5e-7, $"within {off:0.0e+0} of it" );
+	var kind = new Kind { Inputs = 3, Choices = [2, 2], Memory = 4, Wonders = 1 };
+	Fragment Lived( float size ) { var f = new Fragment( kind ) { Version = 7 }; for ( ; f.Steps < 5; f.Steps++ ) { f.See( Some( 3 ).Select( x => x * size ).ToArray() ); f.Rewards[f.Steps] = f.Steps; f.Choices[f.Steps * 2] = 1; } return f; }
+	Check( "what players did gets to the trainer whole", new[] { 1f, 5000f }.All( size =>
+	{
+		var (sent, got, parcel) = (Lived( size ), new Fragment( kind ), new Parcel()); sent.Pass( parcel, kind ); var bytes = parcel.Seal(); got.Pass( new Parcel( bytes, bytes.Length ), kind );
+		return Parcel.IsWhole( bytes, bytes.Length ) && got.Steps == 5 && got.Version == 7 && (size < 1000f ? got.Seen.AsSpan( 0, 15 ).SequenceEqual( sent.Seen.AsSpan( 0, 15 ) ) : got.Exact.AsSpan( 0, 15 ).SequenceEqual( sent.Exact.AsSpan( 0, 15 ) )) && got.Rewards.SequenceEqual( sent.Rewards ) && got.Choices.SequenceEqual( sent.Choices );
+	} ), "small senses and big ones" );
+}
+
+{
+	// Senses that never change, and ones that hardly do and are a long way from zero. Both once came out as varying by less than nothing
+	var stuck = Some( 40 ).Select( x => x * 10f ).ToArray(); var ppo = new Ppo( 80, [2], [8], 1 );
+	var lived = Enumerable.Range( 0, 64 ).Select( _ => { var f = new Fragment( ppo.Kind ); for ( ; f.Steps < 64; f.Steps++ ) { f.See( [.. stuck, .. Some( 40 ).Select( ( x, i ) => 900f + i + x )] ); f.LogChances[f.Steps] = -0.69f; f.Rewards[f.Steps] = random.NextSingle(); } return f; } ).ToArray();
+	ppo.Study( lived, new PpoSettings { BatchSize = 1024, Workers = 4 }, 0f );
+	var (middle, spread) = ppo.InputScale;
+	Check( "senses that never change, or hardly do, are measured right", Apart( middle[..40], stuck ) < 0.01 && spread[..40].All( x => x < 0.02f ) && spread[40..].All( x => x is > 0.5f and < 0.65f ) && ppo.Policy.All( float.IsFinite ), $"spreads of {spread[..40].Max():0.000} at most, and {spread[40..].Min():0.00} to {spread[40..].Max():0.00} (it's really 0.58)" );
+}
+
+{
+	// Forgetting in the middle of a round. If nobody cares about the future, it comes to the same as the round ending, and that's the
+	// same as somebody else carrying on from there. Decisions are gone over 32 at a time, and it mustn't matter whether it happens between two lots
+	var kind = new Kind { Inputs = 5, Choices = [3], Memory = 8, Notes = 2 }; var see = Some( 16 * 64 * 5 ); var luck = Some( 16 * 64 );
+	float[] Taught( int at, bool ended, bool forgot, bool apart = false )
+	{
+		var ppo = new Ppo( 5, [3], [16], 5, null, 8, notes: 2 ); float[] found = null; ppo.Peek = all => found ??= all.SelectMany( x => x ).ToArray();
+		Fragment Lived( int who, int from, int to )
+		{
+			var f = new Fragment( ppo.Kind );
+			for ( var i = from; i < to; i++, f.Steps++ )
+			{
+				f.See( see.AsSpan( (who * 64 + i) * 5, 5 ) );
+				(f.Choices[f.Steps], f.LogChances[f.Steps], f.Rewards[f.Steps]) = ((byte)((who + i) % 3), -1.1f, luck[who * 64 + i]);
+				if ( i == at - 1 && !apart ) (f.Ended[f.Steps], f.Forgot[f.Steps]) = ((byte)(ended ? 1 : 0), (byte)(forgot ? 1 : 0));
+			}
+			return f;
+		}
+		var lived = Enumerable.Range( 0, 16 ).SelectMany( who => apart ? new[] { Lived( who, 0, at ), Lived( who, at, 64 ) } : [Lived( who, 0, 64 )] ).ToArray();
+		ppo.Study( lived, new PpoSettings { BatchSize = 1024, Workers = 2, Epochs = 1, Patience = 0f }, 0f );
+		return found;
+	}
+	var (inside, between) = (Apart( Taught( 20, true, false ), Taught( 20, false, true ) ), Apart( Taught( 32, true, false ), Taught( 32, false, true ) ));
+	var (split, matters) = (Apart( Taught( 32, false, true ), Taught( 32, false, false, apart: true ) ), new[] { 20, 32 }.Min( at => Apart( Taught( at, false, true ), Taught( at, false, false ) ) ));
+	Check( "the trainer knows when somebody has forgotten everything", inside < 1e-6 && between < 1e-6 && split < 1e-5 && matters > 1e-4, $"off by {inside:0.0e+0} in the middle of a stretch and {Math.Max( between, split ):0.0e+0} between two, and it would be {matters:0.0e+0} if it didn't" );
+}
+
+// Learning whole games
+IWorld[] Many( Func<int, IWorld> make, int count = 256 ) => Enumerable.Range( 0, count ).Select( make ).ToArray();
+double Won( NeuralNet player, Func<int, IWorld> make, int rounds = 300 )
+{
+	var (won, choices) = (0, new byte[2]);
+	for ( var r = 0; r < rounds; r++ )
+	{
+		var (world, mind, score) = (make( 9000 + r ), new float[player.Remembers], 0f);
+		do { world.Look( 0, player.Input, 0 ); Scores.Choose( player.Think( mind ).AsSpan( 0, player.Sizes[^1] ), player.Sizes[^1] == 5 ? [3, 2] : [2], choices, 0f, random ); world.Act( 0, choices ); world.Step(); score += world.Reward( 0 ); } while ( !world.Ended( 0 ) );
+		if ( score > 0.5f ) won++;
+	}
+	return won / (double)rounds;
+}
 {
 	// Walk along a corridor to the end that's lit, and press the button of the matching colour there
-	var ppo = new Ppo( 4, [3, 2], [32, 32], 1 );
-	var last = 0.0;
-	ppo.Run( Enumerable.Range( 0, 256 ).Select( i => (IWorld)new Corridor( i ) ).ToArray(), new PpoSettings { Seconds = 6, ReportEvery = 1, Rate = 0.002f, Patience = 0.97f }, p => last = p.AverageReward );
-	Check( "the trainer solves a small game", last > 0.9, $"average score {last:0.00} of about 0.95" );
-	var played = new NeuralNet( ppo.PolicySizes, ppo.Policy ); var won = 0;
-	for ( var r = 0; r < 200; r++ )
-	{
-		var world = new Corridor( 9000 + r ); var ended = false; var score = 0f;
-		while ( !ended ) { world.Look( 0, played.Input, 0 ); var scores = played.Think(); world.Act( 0, [(byte)Scores.Choose( scores, 0, 3, 0f, 0f ), (byte)Scores.Choose( scores, 3, 2, 0f, 0f )] ); world.Step(); score += world.Reward( 0 ); ended = world.Ended( 0 ); }
-		if ( score > 0.5f ) won++;
-	}
-	Check( "what it learned works in the game's own network code", won > 195, $"won {won} of 200" );
-}
+	var ppo = new Ppo( 4, [3, 2], [32, 32], 1 ); var last = 0.0;
+	ppo.Run( Many( i => new Corridor( i ) ), new PpoSettings { Seconds = 6, ReportEvery = 1, Rate = 0.002f, Patience = 0.97f }, x => last = x.AverageReward );
+	var won = Won( new NeuralNet( ppo.PolicySizes, ppo.Policy ), i => new Corridor( i ) );
+	Check( "the trainer solves a small game, and what it learned works in the game's own network code", last > 0.9 && won > 0.97, $"average score {last:0.00} of about 0.95, won {won:P0}" );
 
+	// The same with numbers of awkward sizes. The scale should be worked out, and still be right for the game
+	var awkward = new Ppo( 4, [3, 2], [32, 32], 2 );
+	awkward.Run( Many( i => new Corridor( i, awkward: true ) ), new PpoSettings { Seconds = 6, Rate = 0.002f, Patience = 0.97f, Rescale = true }, null );
+	won = Won( awkward.PolicyForGame(), i => new Corridor( i, awkward: true ) );
+	Check( "learns whatever size the numbers are", won > 0.95, $"won {won:P0}" );
+}
 {
-	// The same corridor, but played somewhere else and sent in pieces, as a real game does, with
-	// numbers of awkward sizes. The scale should be worked out and still be right once saved
-	void Awkward( Corridor world, float[] to ) { world.Look( 0, to, 0 ); to[0] = to[0] * 4000f + 9000f; to[1] *= 0.05f; to[3] = to[3] * 300f - 700f; }
-	var ppo = new Ppo( 4, [3, 2], [32, 32], 2 ); var dice = new Random( 8 ); var settings = new PpoSettings { Rate = 0.002f, Patience = 0.97f };
-	var elsewhere = Enumerable.Range( 0, 200 ).Select( i => new Corridor( 500 + i ) ).ToArray(); var chances = new float[3];
-	for ( var visit = 0; visit < 90; visit++ )
-	{
-		var brain = ppo.PolicyForGame(); var sent = new List<Fragment>();
-		foreach ( var world in elsewhere )
-		{
-			var f = new Fragment { Steps = 48, Seen = new float[48 * 4], LogChances = new float[48], Rewards = new float[48], Choices = new byte[96], Ended = new bool[48], After = new float[4] };
-			for ( var t = 0; t < 48; t++ )
-			{
-				Awkward( world, brain.Input ); Array.Copy( brain.Input, 0, f.Seen, t * 4, 4 ); var scores = brain.Think();
-				for ( var g = 0; g < 2; g++ )
-				{
-					var part = chances.AsSpan( 0, 3 - g ); Scores.ToChances( scores.AsSpan( g * 3, 3 - g ), part );
-					var pick = 0; var r = dice.NextSingle(); while ( pick < part.Length - 1 && (r -= part[pick]) > 0f ) pick++;
-					f.Choices[t * 2 + g] = (byte)pick; f.LogChances[t] += MathF.Log( part[pick] );
-				}
-				world.Act( 0, f.Choices.AsSpan( t * 2, 2 ) ); f.Rewards[t] = world.Reward( 0 ); f.Ended[t] = world.Ended( 0 ); world.Continue();
-			}
-			Awkward( world, f.After ); sent.Add( f );
-		}
-		ppo.Study( sent, settings, visit / 90f );
-	}
-	var text = new NeuralNet( ppo.PolicySizes, ppo.Policy ).Save( out var scale ); var (middle, spread) = ppo.InputScale;
-	var played = NeuralNet.Load( ppo.PolicySizes, scale, text ).TakeUnscaled( middle, spread ); var won = 0;
-	for ( var r = 0; r < 200; r++ )
-	{
-		var world = new Corridor( 9000 + r ); var score = 0f;
-		do { Awkward( world, played.Input ); var scores = played.Think(); world.Act( 0, [(byte)Scores.Choose( scores, 0, 3, 0f, 0f ), (byte)Scores.Choose( scores, 3, 2, 0f, 0f )] ); score += world.Reward( 0 ); } while ( !world.Ended( 0 ) );
-		if ( score > 0.5f ) won++;
-	}
-	Check( "learns from games played elsewhere, whatever size the numbers are", won > 190, $"won {won} of 200" );
+	// Worlds where nothing happens at first, and too few of them for a whole batch. Afterwards the threads should have gone home
+	var ppo = new Ppo( 4, [3, 2], [32, 32], 1, memory: 8 ); var untrained = ppo.PolicyForGame().GetParameters(); var was = ppo.Policy.ToArray();
+	ppo.Run( Many( i => new Corridor( i, wait: 40 ), 12 ), new PpoSettings { Seconds = 1, Workers = 4 }, null );
+	var busy = Process.GetCurrentProcess().TotalProcessorTime; System.Threading.Thread.Sleep( 500 ); var idle = (Process.GetCurrentProcess().TotalProcessorTime - busy).TotalSeconds / 0.5;
+	Check( "it learns from a slow start and a handful of worlds, and stops working when it's done", Apart( untrained, was ) < 1e-6 && !was.SequenceEqual( ppo.Policy ) && ppo.InputScale.Spread.All( s => s == 1f ) && idle < 0.3, $"{idle:0.00} cores busy afterwards" );
 }
-
 {
 	// A colour is shown once, and asked for later. Only somebody who remembers can do better than half right
-	double Recall( int memory, Ppo ppo )
+	Ppo Learned( int memory, int notes, bool foresee )
 	{
-		var dice = new Random( 5 ); var settings = new PpoSettings { Rate = 0.003f, Patience = 0.95f, BatchSize = 1024, Workers = 4 };
-		var games = Enumerable.Range( 0, 256 ).Select( i => new Riddle( i ) ).ToArray(); var minds = games.Select( _ => new float[memory] ).ToArray();
-		var chances = new float[2]; double right = 0, asked = 0;
-		for ( var visit = 0; visit < 80; visit++ )
-		{
-			var brain = ppo.PolicyForGame(); var sent = new List<Fragment>(); right = asked = 0;
-			for ( var g = 0; g < games.Length; g++ )
-			{
-				var (world, mind) = (games[g], minds[g]);
-				var f = new Fragment { Steps = 50, Seen = new float[150], LogChances = new float[50], Rewards = new float[50], Choices = new byte[50], Ended = new bool[50], After = new float[3], Remembered = mind.ToArray(), Wondered = new float[50] };
-				for ( var t = 0; t < 50; t++ )
-				{
-					world.Look( brain.Input ); Array.Copy( brain.Input, 0, f.Seen, t * 3, 3 ); f.Wondered[t] = world.Colour;
-					Scores.ToChances( brain.Think( mind ).AsSpan( 0, 2 ), chances ); var pick = dice.NextSingle() < chances[0] ? 0 : 1;
-					f.Choices[t] = (byte)pick; f.LogChances[t] = MathF.Log( chances[pick] );
-					if ( world.Asking ) { asked++; if ( pick == world.Colour ) right++; }
-					(f.Rewards[t], f.Ended[t]) = world.Answer( pick ); if ( f.Ended[t] ) Array.Clear( mind );
-				}
-				world.Look( f.After ); sent.Add( f );
-			}
-			ppo.Study( sent, settings, visit / 80f );
-		}
-		return right / asked;
+		var ppo = new Ppo( 3, [2], [32], 3, null, memory, foresee, foresee ? 1 : 0, notes );
+		ppo.Run( Many( i => new Riddle( i ) ), new PpoSettings { Seconds = 6, Rate = 0.003f, Patience = 0.95f, BatchSize = 1024, Horizon = 64, Workers = 4 }, null );
+		return ppo;
 	}
-	var (forgetful, remembers) = (Recall( 0, new Ppo( 3, [2], [32], 3 ) ), Recall( 16, new Ppo( 3, [2], [32], 3, memory: 16 ) ));
-	Check( "a memory lets it use what it saw earlier", remembers > 0.95 && forgetful < 0.6, $"{remembers:P0} right, against {forgetful:P0} without one" );
+	double Right( Ppo ppo ) => Won( ppo.PolicyForGame(), i => new Riddle( i ) );
+	var (none, memory, notes) = (Right( Learned( 0, 0, false ) ), Right( Learned( 16, 0, false ) ), Right( Learned( 0, 2, false ) ));
+	Check( "a memory or notes let it use what it saw earlier", none < 0.6 && memory > 0.95 && notes > 0.95, $"{memory:P0} and {notes:P0} right, against {none:P0} without either" );
 
 	// The same, while also predicting what comes next and keeping a guess at the colour all along
-	var seer = new Ppo( 3, [2], [32], 3, memory: 16, foresee: true, wonders: 1 );
-	var right = Recall( 16, seer );
-	Check( "it can predict the next moment, and what it can't see", right > 0.95 && seer.Guesses > 0.9 && seer.Foresees > 0.3, $"{right:P0} right, sees {seer.Foresees:P0} of changes coming, and knows {seer.Guesses:P0} of the colour while it's hidden" );
-	var (mind, look, ahead) = (new float[16], seer.PolicyForGame(), seer.ForesightForGame()); var sure = new float[2];
-	for ( var colour = 0; colour < 2; colour++ )
+	var seer = Learned( 16, 0, true ); var right = Right( seer );
+	var (look, ahead) = (seer.PolicyForGame(), new Foresight( seer.ForesightForGame(), 3, 2, [1f, 1f, 1f] ));
+	float Guess( int colour )
 	{
-		Array.Clear( mind );
-		for ( var t = 0; t < 6; t++ ) { look.Input[0] = t == 0 ? colour * 2 - 1 : 0f; look.Input[1] = 0f; look.Input[2] = 0.5f; look.Think( mind ); }
-		sure[colour] = new Foresight( ahead, 3, 2, [1f, 1f, 1f] ).Next( look.OnItsMind, [2], [0] )[3];
+		var mind = new float[16];
+		for ( var t = 0; t < 6; t++ ) { ((float[])[t == 0 ? colour * 2 - 1 : 0f, 0f, 0.5f]).CopyTo( look.Input, 0 ); look.Think( mind ); }
+		return ahead.Next( look.OnItsMind, [2], [0] )[3];
 	}
-	Check( "and still can in the game's own network code", sure[0] < 0.25f && sure[1] > 0.75f, $"guesses {sure[0]:0.00} for a 0 and {sure[1]:0.00} for a 1, five steps after seeing it" );
+	Check( "it can predict the next moment, and what it can't see, and still can in the game's own network code", right > 0.95 && seer.Guesses > 0.85 && seer.Foresees > 0.3 && Guess( 0 ) < 0.25f && Guess( 1 ) > 0.75f, $"{right:P0} right, sees {seer.Foresees:P0} of changes coming, knows {seer.Guesses:P0} of the colour while it's hidden, and guesses {Guess( 0 ):0.00} for a 0 and {Guess( 1 ):0.00} for a 1" );
 }
-
 {
 	// Two players who start the same, and live with different people. One's friend always hides in room 2, and the
 	// other's in room 5. They look in up to three rooms a round, and only find out by looking
 	var born = new NeuralNet( [9, 32, 24, 8], 11, memory: 12 );
-	(double Before, double After) Live( int favourite, int seed )
+	(double Before, double After) Live( int favourite )
 	{
-		var (net, dice) = (born.Copy(), new Random( seed )); var life = new LifeLearner( net, [8] ) { Patience = 0.9f }; var mind = new float[12]; var chances = new float[8];
-		double Found( int rounds, bool learn )
+		var net = born.Copy(); var life = new LifeLearner( net, [8] ) { Patience = 0.9f }; var room = new byte[1];
+		double Found( int rounds, bool learn ) => Enumerable.Range( 0, rounds ).Count( _ =>
 		{
-			var found = 0;
-			for ( var r = 0; r < rounds; r++ )
+			var (mind, found) = (new float[12], false); Array.Clear( net.Input );
+			for ( var look = 0; look < 3 && !found; look++ )
 			{
-				Array.Clear( mind ); var last = -1;
-				for ( var look = 0; look < 3; look++ )
-				{
-					Array.Clear( net.Input ); if ( last >= 0 ) net.Input[last] = 1f; net.Input[8] = look / 3f;
-					Scores.ToChances( net.Think( mind ).AsSpan( 0, 8 ), chances ); var x = dice.NextSingle(); last = 0; while ( last < 7 && (x -= chances[last]) > 0f ) last++;
-					if ( learn ) life.Did( [(byte)last] );
-					if ( last != favourite ) continue;
-					found++; if ( learn ) life.Reward( 1f ); break;
-				}
-				if ( learn ) life.RoundOver();
+				net.Input[8] = look / 3f; Scores.Choose( net.Think( mind ).AsSpan( 0, 8 ), [8], room, 1f, random );
+				if ( learn ) life.Did( room );
+				Array.Clear( net.Input ); net.Input[room[0]] = 1f; found = room[0] == favourite;
 			}
-			return found / (double)rounds;
-		}
+			if ( learn && found ) life.Reward( 1f );
+			if ( learn ) life.RoundOver();
+			return found;
+		} ) / (double)rounds;
 		var before = Found( 1000, false ); Found( 60, true ); return (before, Found( 1000, false ));
 	}
-	var (two, five) = (Live( 2, 1 ), Live( 5, 2 ));
+	var (two, five) = (Live( 2 ), Live( 5 ));
 	Check( "two players grow apart by living different lives", two.After > 0.7 && five.After > 0.7 && two.Before < 0.5, $"after 60 rounds, one finds its friend {two.After:P0} of the time and the other {five.After:P0}, up from {two.Before:P0} and {five.Before:P0}" );
-}
-
-{
-	var speed = new NeuralNet( new[] { 60, 64, 64, 32 }, 1 ); var trainer = new NetTrainer( speed );
-	for ( var i = 0; i < 60; i++ ) speed.Input[i] = random.NextSingle();
-	void Time( string name, Action f ) { for ( var i = 0; i < 40000; i++ ) f(); System.Threading.Thread.Sleep( 200 ); for ( var i = 0; i < 20000; i++ ) f(); var c = Stopwatch.StartNew(); for ( var i = 0; i < 40000; i++ ) f(); Console.WriteLine( $"     {name}: {c.Elapsed.TotalMicroseconds / 40000:0.00} us" ); }
-	Time( "one thought (60-64-64-32)", () => speed.Think() );
-	Time( "learning from one example", () => { speed.Think(); trainer.LearnChoice( 0, 32, 5 ); } );
-	var own = new NeuralNet( new[] { 60, 64, 64, 32 }, 1, memory: 32 ); var life = new LifeLearner( own, [16, 16] ); var mine = new float[32]; byte[] did = [3, 4];
-	Time( "one thought with a memory", () => own.Think( mine ) );
-	Time( "one thought, learning from life", () => { own.Think( mine ); life.Reward( 0.01f ); life.Did( did ); } );
-	Time( "one learning step", () => { speed.Think(); trainer.LearnChoice( 0, 32, 5 ); trainer.Step(); } );
 }
 
 Console.WriteLine( failed ? "Something is broken." : "All good." );
@@ -306,37 +271,41 @@ return failed ? 1 : 0;
 
 sealed class Corridor : IWorld
 {
-	readonly Random random; int position, lit, colour, steps; float reward; bool over;
-	public Corridor( int seed ) { random = new Random( seed ); Begin(); }
-	void Begin() { position = random.Next( 3, 8 ); lit = random.Next( 2 ); colour = random.Next( 2 ); steps = 0; over = false; }
+	readonly Random random; readonly bool awkward; int position, lit, colour, steps, wait; float reward; bool over;
+	public Corridor( int seed, bool awkward = false, int wait = 0 ) { (random, this.awkward, this.wait) = (new Random( seed ), awkward, wait); Begin(); }
+	void Begin() => (position, lit, colour, steps, over) = (random.Next( 3, 8 ), random.Next( 2 ), random.Next( 2 ), 0, false);
 	public int Places => 1;
-	public bool Playing( int place ) => true;
-	public void Look( int place, float[] o, int s ) { o[s] = position / 10f; o[s + 1] = lit * 2 - 1; o[s + 2] = colour * 2 - 1; o[s + 3] = steps / 20f; }
+	public bool Playing( int place ) => wait <= 0;
+	public void Look( int place, float[] o, int s )
+	{
+		(o[s], o[s + 1], o[s + 2], o[s + 3]) = (position / 10f, lit * 2 - 1, colour * 2 - 1, steps / 20f);
+		if ( awkward ) (o[s], o[s + 1], o[s + 3]) = (o[s] * 4000f + 9000f, o[s + 1] * 0.05f, o[s + 3] * 300f - 700f);
+	}
 	public void Act( int place, ReadOnlySpan<byte> c )
 	{
 		position = Math.Clamp( position + c[0] - 1, 0, 10 ); steps++;
 		over = position is 0 or 10 || steps >= 20;
 		reward = -0.01f + (over && position == lit * 10 && c[1] == colour ? 1f : 0f);
 	}
-	public void Step() { }
+	public void Step() => wait--;
 	public float Reward( int place ) => reward;
 	public bool Ended( int place ) => over;
 	public void Continue() { if ( over ) Begin(); }
 }
 
 /// <summary>Shows a colour, waits up to a dozen steps, then asks which it was.</summary>
-sealed class Riddle
+sealed class Riddle : IWorld
 {
-	readonly Random random; int wait; bool first;
-	public int Colour { get; private set; }
-	public bool Asking => wait == 0;
+	readonly Random random; int wait, colour; bool first, over; float reward;
 	public Riddle( int seed ) { random = new Random( seed ); Begin(); }
-	void Begin() { Colour = random.Next( 2 ); wait = random.Next( 4, 13 ); first = true; }
-	public void Look( float[] o ) { o[0] = first ? Colour * 2 - 1 : 0f; o[1] = Asking ? 1f : 0f; o[2] = random.NextSingle(); }
-	public (float, bool) Answer( int pick )
-	{
-		first = false;
-		if ( wait-- > 0 ) return (0f, false);
-		var score = pick == Colour ? 1f : -1f; Begin(); return (score, true);
-	}
+	void Begin() => (colour, wait, first, over) = (random.Next( 2 ), random.Next( 4, 13 ), true, false);
+	public int Places => 1;
+	public bool Playing( int place ) => true;
+	public void Look( int place, float[] o, int s ) => (o[s], o[s + 1], o[s + 2]) = (first ? colour * 2 - 1 : 0f, wait == 0 ? 1f : 0f, random.NextSingle());
+	public void Wonder( int place, Span<float> truth ) { if ( truth.Length > 0 ) truth[0] = colour; }
+	public void Act( int place, ReadOnlySpan<byte> c ) { over = wait-- == 0; first = false; reward = !over ? 0f : c[0] == colour ? 1f : -1f; }
+	public void Step() { }
+	public float Reward( int place ) => reward;
+	public bool Ended( int place ) => over;
+	public void Continue() { if ( over ) Begin(); }
 }

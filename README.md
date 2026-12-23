@@ -32,8 +32,8 @@ code can read is one it can report on.
 
 The tester finds its own way about and does what prompts like "Hold E" say, and that's enough to see most of a
 game. It doesn't use a network unless you ask: with `mode=curious` it learns as it plays, and goes looking for
-whatever surprises it. In one comparison that turned up 116 different things in place of 105, from fewer
-plays, so it's worth a try on a longer run.
+whatever surprises it. That's more interesting than useful so far. In six side-by-side runs of up to ten minutes,
+it found no more than the usual tester did.
 
 [`Playtest/Faulty`](Playtest/Faulty) is a small game with seven things wrong with it on purpose, and one that
 was a mistake until the playtester found it. Open it in the s&box editor once so that it's compiled, then see
@@ -45,7 +45,7 @@ whether they're all found:
 |---|---|
 | `minutes=10` | How long to play for |
 | `play=240` | The longest one play can be, in seconds of game time |
-| `scene=` | Play a scene that isn't the one the game starts with |
+| `scene=` | Play a scene that isn't the one the game starts with. Name several with commas between them, or say `all` to go on to every scene that players find a way to. Each gets this many minutes, and a report of its own |
 | `player=` | The name of the player's object or component, if it can't tell |
 | `report=` | Where to put the report |
 
@@ -53,7 +53,8 @@ whether they're all found:
 
 **What it can't do:** it can't see, so it won't notice anything that only looks or sounds wrong. It can't
 click on menus, so if your game starts with one, use `scene=` to start past it. It plays alone, and it
-knows games where you walk around best.
+knows games where you walk around best. In a very big level it only knows its way round the 26,000 m² or so nearest
+the start, so `scene=all` won't find doors further off than that.
 
 ## Teach a player
 
@@ -119,10 +120,13 @@ skin, and they'll learn what to make of it:
     }
 
 - **`Eyes`** see a coarse picture, finest straight ahead: how near things are, and what kind they are. They
-  can't see behind them or through walls. It's made from traces, so it works without graphics.
+  can't see behind them or through walls. It works without graphics. Walls that don't move should have `Static` ticked on
+  their colliders, because then looking around costs next to nothing. It's right to within about 8 units, or 24 in a very big level.
 - **`Ears`** hear which direction a noise came from and how loud it was, and it's quieter through walls. Tell
   them about noises with `Noises.Make( Scene, position, loudness, "footstep", by: GameObject )`.
 - **`Skin`** feels what's pressing against each side, the ground, and knocks.
+- **`Nearby`** knows where the closest few people or things are and how they're moving. It's only a handful of numbers, so it's
+  much quicker to learn from than eyes. Use it for crowds, traffic and chases.
 
 The same senses do for any game, and players can be fooled by the things that would fool a person.
 
@@ -134,6 +138,12 @@ Without one, players only ever react to what's in front of them, and someone who
 stopped existing. With one, they carry some numbers from each decision to the next until the round ends, and
 learn what's worth keeping in them. It's more to learn, so leave it at 0 if everything they need is always in
 view.
+
+    public override int Notes => 4;
+
+`Notes` are for facts that change, such as which door is locked or who has the key. Each is a page where players
+learn to write things down, look them up, and replace what's out of date. They take more memory (256 numbers for
+each page) and a little longer to think. They can be used with a `Memory` or instead of one.
 
 ### Let them look ahead
 
@@ -169,11 +179,27 @@ their senses, this is how many of the three were found when one was switched off
 
 Memory made no difference there. It's essential when the answer depends on something seen earlier, as in the
 tests, but players only learn to use it if it pays, and that can take longer than everything else. Looking ahead
-gave a small edge, about 0.1 more found, which could be luck with one training run each.
+doesn't make better players by itself. Drivers who learned to share a road with pedestrians did equally well with
+and without it, over five tries each. Use it for what it tells you, such as their guesses and surprise.
 
 What the seeker imagined was a good guide to the next fifth of a second, with 23% less error than expecting
 nothing to change, but only 5% less a second ahead. When she was over 60% sure which room somebody was in she
 was right 88% of the time. The rest of the time, her guesses were no better than knowing which rooms are popular.
+
+### If they aren't getting better
+
+These all came from teaching cars and pedestrians to share a road.
+
+- **Watch for the lazy answer.** The first drivers learned that the safest way never to hit anyone is to park. It took a small cost for
+  dawdling on a clear road to get them moving.
+- **Only blame them for what they could have helped.** The next ones sped straight into people. They were being punished when somebody
+  walked into the side of a passing car, which careful driving can't prevent, so being careful hardly paid.
+- **Give them the number the choice depends on.** Drivers knew how far away everybody was and how fast they were going, and still
+  crashed. Once they could also see how hard they'd have to brake to miss them, and were punished for leaving it late, they lasted four times as long between accidents.
+- **Keep a safety net out of practice.** In the finished game those cars have an emergency brake, whatever the driver decides. With
+  `Practice.IsOn` it's off while they learn, or they'd leave the braking to it.
+- **Build them a small place to practise.** Theirs was a plain street full of traffic and careless pedestrians, where something
+  happened every few seconds. Say which scene it is with `scene=`.
 
 ### Let them become individuals
 
@@ -187,6 +213,7 @@ the same one back another day.
 | | |
 |---|---|
 | `minutes=10` | How long to practise |
+| `decisions=` | How many million decisions each kind of player practises for, instead of minutes. It's the same amount of practice however fast or busy the computer is, so it's fairer for comparing players |
 | `games=` | Games to run at once. Each wants a processor core and about 1 GB of memory |
 | `copies=8` | Copies of the scene in each game. Use 1 if your game keeps things in static variables |
 | `frame=0.02` | Seconds of game time in each frame. If your rules are all in `OnFixedUpdate`, `0.1` is quicker and plays the same |
@@ -211,10 +238,11 @@ This happens inside the game, while they play, with only what s&box allows in ga
 
 ## If the real game isn't fast enough
 
-Real games are slower to learn from than bare rules. On an M5 Pro, twelve games at once make 14,000 to
-22,000 decisions a second, which is about a million a minute. Simple skills take minutes and hard ones
-can take a night. If you need hundreds of millions of decisions sooner, you can still write the rules by
-themselves as an `IWorld`, and `Ppo.Run` will play that instead at more than a million a second.
+Real games are slower to learn from than bare rules. On an M5 Pro, twelve games at once with `frame=0.1` make 185,000
+decisions a second in a hide and seek where everybody has eyes, ears and a memory, and 860,000 where the senses
+are simpler. That's 10 to 50 million a minute. Simple skills take minutes and hard ones can take hours. If your game
+is slower than that, or needs billions of decisions, you can still write the rules by themselves as an `IWorld`, and
+`Ppo.Run` will play that instead at more than a million a second.
 [`Example/`](Example/Program.cs) does it in one file, and learns in ten seconds:
 
     dotnet run -c Release --project Example
@@ -232,10 +260,11 @@ themselves as an `IWorld`, and `Ppo.Run` will play that instead at more than a m
 To teach players, your game needs some of this inside it. s&box no longer supports library projects, so
 `install.sh` copies the first two into `Code/Sandbrain` in
 your game. Run it again to update. On Windows, copy them there yourself, with `Game/` in a folder of its
-own, and `LICENSE` beside them.
+own, and `LICENSE` beside them. To update, first delete everything in `Code/Sandbrain` except `Brains`, which has your trained players.
 
 ## Worth knowing
 
+- **In multiplayer, whoever owns a player does their thinking.** For everybody else they're just somebody who moves.
 - **Trained players can't tell you whether a game is fun.** They can tell you whether it's fair, whether
   it can be won, and whether anybody bothers with the thing you spent a week on.
 - **They'll do what you reward, not what you meant.** If a player has found something silly that scores

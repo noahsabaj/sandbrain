@@ -10,21 +10,11 @@ internal sealed class Play
 {
 	public sealed class Other { public GameObject Who; public Vector3 Position, Velocity; }
 
-	/// <summary>Something that looks like a fault.</summary>
-	public sealed class Problem
-	{
-		public string Kind { get; set; }
-		public float Time { get; set; }
-		public float[] Where { get; set; }
-		public string[] State { get; set; }
-		public float[][] Trail { get; set; }
-	}
-
 	public readonly Scene Scene;
-	public readonly Playtest.Settings Settings;
+	public readonly TesterSettings Settings;
 	readonly Facts facts;
 	readonly Playtest test;
-	readonly Explorer explorer;
+	Explorer explorer;
 
 	public GameObject Player { get; private set; }
 	public float Time { get; private set; }
@@ -72,10 +62,38 @@ internal sealed class Play
 	public Play( Playtest test, Scene scene )
 	{
 		(this.test, Scene, Settings, facts) = (test, scene, test.Options, test.Facts);
+		Arrive( scene );
+	}
+
+	void Arrive( Scene scene )
+	{
 		var go = new GameObject( true, "s&brain tester" );
 		explorer = go.AddComponent<Explorer>();
 		explorer.Play = this;
 	}
+
+	/// <summary>
+	/// The game has loaded another scene. This play was about the one it started in, so it ends here, unless that one was only there to
+	/// load the real thing.
+	/// </summary>
+	void Leave()
+	{
+		if ( Player is null ) { Arrive( Scene ); return; }
+		var to = Scene.Source?.ResourcePath ?? Scene.Name;
+		facts.Seen[PlaySent.WentTo + to] = facts.Seen.GetValueOrDefault( PlaySent.WentTo + to ) + 1;
+		Happened[PlaySent.WentTo + to] = Time;
+		if ( lastUsed is not null && Time - lastUsedAt < 10f ) test.WaysOut.Add( lastUsed );
+		End();
+	}
+
+	// Everything's worth trying once in each play, apart from what's known to lead away from here. Only a few plays go that way again
+	readonly bool leaves = Game.Random.Float() < 0.1f;
+	string lastUsed;
+	float lastUsedAt;
+	static string NameOf( GameObject go ) => $"{go.Name} {go.WorldPosition.SnapToGrid( 16f )}";
+
+	/// <summary>How far it's willing to go for something new. If every play had a good look round the start first, nobody would see the far side of a big level.</summary>
+	readonly float reach = Game.Random.Float() < 0.5f ? 1f : 10f;
 
 	Ground ground => test.Ground;
 
@@ -236,8 +254,10 @@ internal sealed class Play
 				way.Failures++;
 			if ( target is not null ) Plan( target );
 		}
+
+		// With nowhere to go they still try to get out, or nobody would notice that they're trapped
 		if ( along >= path.Count )
-			return Vector3.Zero;
+			return target is null ? Rotation.FromYaw( Game.Random.Float( 360f ) ).Forward : Vector3.Zero;
 		if ( along > 0 && OnGround && path[along - 1].Ways.FirstOrDefault( w => w.To == path[along] )?.Jump == true )
 			Press( "Jump" );
 		return (path[along].Position - Position).WithZ( 0f ).Normal;
@@ -247,7 +267,7 @@ internal sealed class Play
 	{
 		ground.Measure( spot );
 		waypointSince = Time;
-		if ( to.Far == float.MaxValue ) { target = null; path.Clear(); return; }
+		if ( to.Far == float.MaxValue ) { target.Tries++; target = null; path.Clear(); return; }
 		Ground.PathTo( to, path );
 		along = 1;
 	}
@@ -255,15 +275,16 @@ internal sealed class Play
 	void ChooseTarget()
 	{
 		ground.Measure( spot );
+		if ( target is not null ) target.Tries++;
 		(target, thing) = (null, null);
 		errands.Clear();
 		var best = 0f;
 
 		// Things to press come first, the first time
 		foreach ( var c in Scene.GetAllComponents<Component>() )
-			if ( c is Component.IPressable && c.Active && c.GameObject != Player && !triedThings.Contains( c.GameObject ) && ground.Near( c.WorldPosition, 100f ) is { Far: < float.MaxValue } beside )
+			if ( c is Component.IPressable && c.Active && c.GameObject != Player && !triedThings.Contains( c.GameObject ) && (leaves || !test.WaysOut.Contains( NameOf( c.GameObject ) )) && ground.Near( c.WorldPosition, 100f ) is { Far: < float.MaxValue } beside )
 			{
-				var worth = 3f / (1f + beside.Far / 600f) * Game.Random.Float( 0.3f, 1f );
+				var worth = 3f / (1f + beside.Far / (600f * reach)) * Game.Random.Float( 0.3f, 1f );
 				if ( worth > best ) (best, target, thing) = (worth, beside, c);
 			}
 
@@ -273,12 +294,11 @@ internal sealed class Play
 			if ( s.Far == float.MaxValue || s == spot ) continue;
 			var worth = 1f / (1f + s.Visits + s.Tries * 0.5f) + s.Leads.Keys.Sum( facts.Surprise ) * 0.7f;
 			if ( Been.ContainsKey( s ) ) worth *= 0.2f;
-			worth *= Game.Random.Float( 0.5f, 1f ) / (1f + s.Far / 1500f);
+			worth *= Game.Random.Float( 0.5f, 1f ) / (1f + s.Far / (1500f * reach));
 			if ( worth > best ) (best, target, thing) = (worth, s, null);
 		}
 		targetSince = Time;
 		if ( target is null ) return;
-		target.Tries++;
 		waypointSince = Time;
 		Ground.PathTo( target, path );
 		along = 1;
@@ -289,6 +309,7 @@ internal sealed class Play
 		if ( thing.IsValid() )
 		{
 			triedThings.Add( thing.GameObject );
+			(lastUsed, lastUsedAt) = (NameOf( thing.GameObject ), Time);
 			errands.Enqueue( useButton ?? "use" );
 			LookAt( Middle( thing.GameObject ) );
 		}
@@ -316,6 +337,11 @@ internal sealed class Play
 	public void After( float delta )
 	{
 		Time += delta;
+		if ( !explorer.IsValid() )
+		{
+			Leave();
+			return;
+		}
 		if ( pressing.Button is not null && Time >= pressing.Until )
 		{
 			Keys.Hold( pressing.Button, false );
@@ -558,6 +584,6 @@ internal sealed class Play
 		Over = true;
 		Keys.LetGo();
 		Input.AnalogMove = default;
-		explorer.Finished();
+		if ( explorer.IsValid() ) explorer.Finished();
 	}
 }

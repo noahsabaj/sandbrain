@@ -22,6 +22,9 @@ public sealed class LifeLearner
 	float reward, expected, usual = 1f;
 	bool open;
 
+	/// <summary>The network it changes.</summary>
+	public NeuralNet Net => net;
+
 	/// <summary>How quickly it changes its ways. At 0.2 a new habit takes a few dozen rounds. Higher is quicker and more fickle.</summary>
 	public float Rate { get; set; } = 0.2f;
 
@@ -39,7 +42,7 @@ public sealed class LifeLearner
 	public LifeLearner( NeuralNet net, int[] groups )
 	{
 		(this.net, this.groups) = (net, groups);
-		(weights, biases) = (net.Weights[^1], net.Biases[^1]);
+		(weights, biases) = (net.Layers[^1].Weights, net.Layers[^1].Biases);
 		(home, homeBiases) = (weights.AsSpan().ToArray(), biases.AsSpan().ToArray());
 		(blame, blameBiases) = (new Float4[weights.Length], new Float4[biases.Length]);
 		features = net.OnItsMind.Length;
@@ -73,13 +76,14 @@ public sealed class LifeLearner
 			for ( var o = 0; o < groups[g]; o++ )
 				push[(start + o) / 4][(start + o) % 4] = (o == chosen[g] ? 1f : 0f) - chances[start + o];
 		}
-		for ( var i = 0; i < features; i++ )
-		{
-			worthBlame[i] = worthBlame[i] * fade + seen[i];
-			var x = seen[i];
-			for ( var b = 0; b < blocks; b++ )
-				blame[i * blocks + b] = blame[i * blocks + b] * fade + push[b] * x;
-		}
+		for ( var i = 0; i < features; i++ ) worthBlame[i] = worthBlame[i] * fade + seen[i];
+		for ( var b = 0; b < blocks; b += 4 )
+			for ( var i = 0; i < features; i++ )
+				for ( var part = 0; part < 4; part++ )
+				{
+					ref var one = ref blame[b * features + i * 4 + part];
+					one = one * fade + push[b + part] * seen[i];
+				}
 		worthBlame[features] = worthBlame[features] * fade + 1f;
 		for ( var b = 0; b < blocks; b++ ) blameBiases[b] = blameBiases[b] * fade + push[b];
 	}

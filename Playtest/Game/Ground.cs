@@ -21,7 +21,7 @@ internal sealed class Ground
 		public Vector3 Position;
 		public readonly List<Way> Ways = new();
 
-		/// <summary>Plays that have been here, plays that set out for here, and how many of those arrived.</summary>
+		/// <summary>Plays that have been here, times they set out for here and gave up, and times they arrived.</summary>
 		public int Visits, Tries, Arrivals;
 		public float Seconds;
 
@@ -190,7 +190,8 @@ internal sealed class Ground
 
 	/// <summary>
 	/// Look for floor with a roof over it that can't be walked to from the start: a room with no way in,
-	/// perhaps. Returns the middle of each piece.
+	/// perhaps. Returns the middle of each piece. If you could step off it on to somewhere that can be walked to, it's
+	/// only the top of a table or a shelf, and that doesn't count.
 	/// </summary>
 	public List<Vector3> ClosedOff( Scene scene )
 	{
@@ -220,6 +221,23 @@ internal sealed class Ground
 					at.z = (down.StartedSolid ? at.z : down.EndPosition.z) - 24f;
 				}
 			}
-		return found;
+
+		var pieces = found.ToLookup( Column );
+		var (seen, rooms) = (new HashSet<Vector3>(), new List<Vector3>());
+		foreach ( var start in found )
+		{
+			if ( !seen.Add( start ) ) continue;
+			var piece = new List<Vector3> { start };
+			for ( var n = 0; n < piece.Count; n++ )
+				foreach ( var (x, y) in around )
+				{
+					var (column, here) = (Column( piece[n] ), piece[n]);
+					piece.AddRange( pieces[(column.Item1 + x, column.Item2 + y)].Where( p => MathF.Abs( p.z - here.z ) < 50f && seen.Add( p ) ) );
+				}
+			// The edge can be most of a cell further on, so a longer step may be needed to clear it
+			bool StepsOff( Vector3 p ) => Enumerable.Range( 0, 16 ).Any( n => around[n % 8] is var (x, y) && Reach( scene, p, new Vector3( (Column( p ).Item1 + x * (1 + n / 8) + 0.5f) * Cell, (Column( p ).Item2 + y * (1 + n / 8) + 0.5f) * Cell, 0f ), Step ) is { } landed && At( landed ) is not null );
+			if ( !piece.Any( StepsOff ) ) rooms.AddRange( piece );
+		}
+		return rooms;
 	}
 }

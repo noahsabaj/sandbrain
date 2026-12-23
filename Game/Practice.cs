@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Diagnostics;
 using System.Linq;
 using Sandbox;
 
@@ -12,24 +12,6 @@ namespace Sandbrain;
 /// </summary>
 public static class Practice
 {
-	/// <summary>What the trainer asked for.</summary>
-	public sealed class Settings
-	{
-		public string Scene { get; set; }
-
-		/// <summary>Copies of the scene in each game. They share static variables, so use 1 if the game relies on those.</summary>
-		public int Copies { get; set; } = 8;
-
-		/// <summary>Seconds of game time in each frame.</summary>
-		public float Frame { get; set; } = 0.02f;
-
-		/// <summary>Leave character models on, for games that depend on them, such as for hitboxes on bones.</summary>
-		public bool Bodies { get; set; }
-
-		/// <summary>A tester is playing the game as people would, so nobody in it is practising.</summary>
-		public bool Playtest { get; set; }
-	}
-
 	/// <summary>Someone who watches each copy of the game, and says when to start it again.</summary>
 	internal interface ITester
 	{
@@ -40,11 +22,17 @@ public static class Practice
 	internal static ITester Tester;
 	internal static float FrameTime => settings.Frame;
 
-	const string Folder = "sandbrain", SettingsFile = "sandbrain/practice.json";
+	const string Folder = "sandbrain";
 	const float SliceSeconds = 0.2f;
 
 	/// <summary>Whether this game is only here for practice. Skip things like saving high scores if it is.</summary>
 	public static bool IsOn => Running && !settings.Playtest;
+
+	/// <summary>
+	/// How far through practice it is, from 0 to 1. For help that beginners need, such as little rewards for doing something
+	/// sensible, which should be gone by the time they can manage without it.
+	/// </summary>
+	public static float Progress { get; private set; }
 
 	static bool Running => settings is not null || (Application.IsHeadless && Begin());
 
@@ -54,57 +42,72 @@ public static class Practice
 	static readonly string me = Guid.NewGuid().ToString( "N" )[..8];
 	static readonly List<Scene> copies = new();
 	static readonly Dictionary<string, Class> classes = new();
-	static Settings settings;
+	static PracticeSettings settings;
 	static bool looked, busy;
+	static int ticks;
 	static RealTimeSince sinceNets;
 
 	static bool Begin()
 	{
-		if ( looked )
-			return settings is not null;
+		if ( looked ) return false;
 		looked = true;
-		settings = FileSystem.Data.ReadJsonOrDefault<Settings>( SettingsFile );
+		settings = FileSystem.Data.ReadJsonOrDefault<PracticeSettings>( $"{Folder}/practice.json" );
 		if ( settings is not null )
 			Log.Info( $"s&brain: practising in {settings.Copies} copies of {settings.Scene}" );
 		return settings is not null;
 	}
 
+	// --- Where the time goes ---
+
+	internal enum Part { Senses, Thinking, Keeping, Sending, Everything }
+
+	/// <summary>Counts the time until it's disposed of.</summary>
+	internal readonly ref struct Timed( Part part )
+	{
+		readonly long began = Stopwatch.GetTimestamp();
+		public void Dispose() => spent[(int)part] += Stopwatch.GetTimestamp() - began;
+	}
+	static readonly long[] spent = new long[5];
+	internal static int Decisions;
+	static RealTimeSince sinceMeasured, sinceFrame;
+	static double played, waited;
+
+	static void SayWhereTimeGoes()
+	{
+		if ( !settings.Measure || sinceMeasured < 5f ) return;
+		var each = 1e6 / Stopwatch.Frequency / Math.Max( 1, Decisions );
+		Log.Info( $"MEASURE {Decisions / (float)sinceMeasured:0} decisions a second, {played / (float)sinceMeasured:0}x real time. Each takes: {string.Join( ", ", spent.Select( ( t, i ) => $"{(Part)i} {t * each:0.0} us" ) )}. Waiting for the trainer {waited / sinceMeasured:P0} of the time" );
+		Array.Clear( spent );
+		(Decisions, played, waited, sinceMeasured) = (0, 0, 0, 0f);
+	}
+
+	// --- Playing ---
+
 	/// <summary>Everyone who shares a network.</summary>
 	internal sealed class Class
 	{
-		public string Name;
-		public int Inputs, Version, Sent, Memory, Wonders;
+		public Kind Kind;
 		public float Curiosity;
-		public Foresight Ahead;
-		public int[] Choices;
+		public int Version, Sent;
 		public NeuralNet Net;
+		public Foresight Ahead;
 		public readonly List<Fragment> Finished = new();
-		public readonly List<(string Name, float Value)> Notes = new();
-	}
-
-	/// <summary>One player's decisions in order, and what they saw next.</summary>
-	internal sealed class Fragment
-	{
-		public int Version, Steps;
-		public readonly List<float> Seen = new(), Chances = new(), Rewards = new();
-		public readonly List<byte> Chosen = new();
-		public readonly List<bool> Ended = new();
-		public float[] After;
-
-		/// <summary>What they remembered at the start.</summary>
-		public float[] Remembered;
-		public readonly List<float> Wondered = new();
+		public readonly Stack<Fragment> Spare = new();
+		public readonly List<(string Name, float Value)> Said = new();
 	}
 
 	internal static Record Join( LearnedPlayer player, int inputs, int wonders )
 	{
 		if ( !classes.TryGetValue( player.BrainName, out var c ) )
 		{
-			classes[player.BrainName] = c = new Class { Name = player.BrainName, Inputs = inputs, Choices = player.Choices, Memory = player.Memory, Wonders = wonders, Curiosity = player.Curiosity };
-			FileSystem.Data.WriteJson( $"{Folder}/player_{c.Name}.json", new { c.Name, c.Inputs, c.Choices, player.Hidden, player.Patience, player.Habits, player.Memory, player.LooksAhead, c.Wonders } );
+			var kind = new Kind { Name = player.BrainName, Inputs = inputs, Wonders = wonders, Choices = player.Choices, Hidden = player.Hidden, Habits = player.Habits, Memory = player.Memory, Notes = player.Notes, Patience = player.Patience, LooksAhead = player.LooksAhead };
+			classes[player.BrainName] = c = new Class { Kind = kind, Curiosity = player.Curiosity };
+			using var p = new Parcel();
+			kind.Pass( p );
+			FileSystem.Data.WriteAllBytes( $"{Folder}/player_{kind.Name}_{me}.bin", p.Seal() );
 			FindNets();
 		}
-		return new Record( c, player.Habits );
+		return new Record( c );
 	}
 
 	/// <summary>Called each frame of every scene. The one the game started with runs all the copies.</summary>
@@ -116,9 +119,7 @@ public static class Practice
 		busy = true;
 		try
 		{
-			if ( copies.Count == 0 )
-				MakeCopies();
-
+			while ( copies.Count < settings.Copies ) copies.Add( MakeCopy() );
 			if ( copies.Any( x => x.IsLoading ) )
 			{
 				foreach ( var copy in copies ) Tick( copy );
@@ -131,8 +132,10 @@ public static class Practice
 				FindNets();
 
 			// Don't get ahead of the trainer, because old experience is no use to it
-			if ( classes.Values.Any( c => c.Sent > 4 && FileSystem.Data.FileExists( FileFor( c, c.Sent - 4 ) ) ) )
-				return;
+			var wait = classes.Values.Any( c => c.Sent > 4 && FileSystem.Data.FileExists( FileFor( c, c.Sent - 4 ) ) );
+			if ( wait ) waited += Math.Min( sinceFrame, 0.5f );
+			sinceFrame = 0;
+			if ( wait ) return;
 
 			RealTimeSince began = 0;
 			while ( began < SliceSeconds )
@@ -148,16 +151,11 @@ public static class Practice
 					old.Destroy();
 					return;
 				}
-			foreach ( var c in classes.Values )
-				Send( c );
+			using ( new Timed( Part.Sending ) )
+				foreach ( var c in classes.Values ) Send( c );
+			SayWhereTimeGoes();
 		}
 		finally { busy = false; }
-	}
-
-	static void MakeCopies()
-	{
-		for ( var i = 0; i < settings.Copies; i++ )
-			copies.Add( MakeCopy() );
 	}
 
 	static Scene MakeCopy()
@@ -173,53 +171,42 @@ public static class Practice
 	static void Tick( Scene copy )
 	{
 		using var _ = copy.Push();
-		copy.GameTick( settings.Frame );
+		using ( new Timed( Part.Everything ) ) copy.GameTick( settings.Frame );
+		played += settings.Frame;
 
-		// Nobody's looking, and posing characters is half the work
-		if ( !settings.Bodies )
+		// Nobody's looking, and posing characters is half the work. New ones don't turn up often
+		if ( !settings.Bodies && (copy.IsLoading || ticks++ % 32 < copies.Count) )
 			foreach ( var body in copy.GetAllComponents<SkinnedModelRenderer>().ToArray() )
 				body.Enabled = false;
 	}
 
-	static string FileFor( Class c, int number ) => $"{Folder}/moves_{c.Name}_{me}_{number}.bin";
+	// --- To the trainer and back ---
+
+	static string FileFor( Class c, int number ) => $"{Folder}/moves_{c.Kind.Name}_{me}_{number}.bin";
 
 	static void Send( Class c )
 	{
 		if ( c.Finished.Count == 0 )
 			return;
-
-		using var memory = new MemoryStream();
-		using var w = new BinaryWriter( memory );
-		w.Write( 0 );
-		w.Write( c.Name );
-		w.Write( c.Inputs );
-		w.Write( c.Choices.Length );
-		w.Write( c.Memory );
-		w.Write( c.Wonders );
-		w.Write( c.Finished.Count );
+		using var p = new Parcel();
+		var (fragments, notes) = (c.Finished.Count, c.Said.Count);
+		p.Pass( ref c.Kind.Name );
+		p.Pass( ref fragments );
 		foreach ( var f in c.Finished )
 		{
-			w.Write( f.Version );
-			w.Write( f.Steps );
-			foreach ( var x in f.Seen ) w.Write( x );
-			foreach ( var x in f.Chosen ) w.Write( x );
-			foreach ( var x in f.Chances ) w.Write( x );
-			foreach ( var x in f.Rewards ) w.Write( x );
-			foreach ( var x in f.Ended ) w.Write( x );
-			for ( var i = 0; i < c.Inputs; i++ ) w.Write( f.After is null ? 0f : f.After[i] );
-			foreach ( var x in f.Remembered ) w.Write( x );
-			foreach ( var x in f.Wondered ) w.Write( x );
+			f.Pass( p, c.Kind );
+			c.Spare.Push( f );
 		}
-		w.Write( c.Notes.Count );
-		foreach ( var (name, value) in c.Notes ) { w.Write( name ); w.Write( value ); }
-		w.Flush();
-
-		// The length comes first, so the trainer can tell when it has all of the file
-		var bytes = memory.ToArray();
-		BitConverter.TryWriteBytes( bytes.AsSpan( 0, 4 ), bytes.Length );
-		FileSystem.Data.WriteAllBytes( FileFor( c, c.Sent++ ), bytes );
+		p.Pass( ref notes );
+		foreach ( var (name, value) in c.Said )
+		{
+			var (n, v) = (name, value);
+			p.Pass( ref n );
+			p.Pass( ref v );
+		}
+		FileSystem.Data.WriteAllBytes( FileFor( c, c.Sent++ ), p.Seal() );
 		c.Finished.Clear();
-		c.Notes.Clear();
+		c.Said.Clear();
 	}
 
 	/// <summary>Pick up the trainer's latest networks.</summary>
@@ -228,136 +215,114 @@ public static class Practice
 		sinceNets = 0;
 		foreach ( var c in classes.Values )
 		{
-			var path = $"{Folder}/net_{c.Name}.bin";
-			if ( !FileSystem.Data.FileExists( path ) )
+			var path = $"{Folder}/net_{c.Kind.Name}.bin";
+			if ( !FileSystem.Data.FileExists( path ) || FileSystem.Data.ReadAllBytes( path ).ToArray() is not { } bytes || !Parcel.IsWhole( bytes, bytes.Length ) )
 				continue;
-			using var r = new BinaryReader( new MemoryStream( FileSystem.Data.ReadAllBytes( path ).ToArray() ) );
-			if ( r.BaseStream.Length < 8 || r.ReadInt32() != r.BaseStream.Length )
+			using var p = new Parcel( bytes, bytes.Length );
+			var lesson = new Lesson();
+			lesson.Pass( p );
+			if ( lesson.Version == c.Version )
 				continue;
-			var version = r.ReadInt32();
-			if ( version == c.Version )
-				continue;
-			var sizes = new int[r.ReadInt32()];
-			for ( var i = 0; i < sizes.Length; i++ ) sizes[i] = r.ReadInt32();
-			var weights = new float[r.ReadInt32()];
-			for ( var i = 0; i < weights.Length; i++ ) weights[i] = r.ReadSingle();
-			if ( c.Net is null ) c.Net = new NeuralNet( sizes, weights, c.Memory );
-			else c.Net.SetParameters( weights );
-			c.Version = version;
+			(c.Version, Progress) = (lesson.Version, lesson.Progress);
+			c.Net ??= new NeuralNet( lesson.Sizes, null, c.Kind.Memory, c.Kind.Notes );
+			c.Net.SetParameters( lesson.Weights );
 
 			// Only those who like surprises need to know what to expect while they're practising
-			var ahead = new int[r.ReadInt32()];
-			if ( ahead.Length == 0 || c.Curiosity <= 0f ) continue;
-			for ( var i = 0; i < ahead.Length; i++ ) ahead[i] = r.ReadInt32();
-			var aheadWeights = new float[r.ReadInt32()];
-			for ( var i = 0; i < aheadWeights.Length; i++ ) aheadWeights[i] = r.ReadSingle();
-			var spread = new float[c.Inputs];
-			for ( var i = 0; i < spread.Length; i++ ) spread[i] = r.ReadSingle();
-			c.Ahead = new Foresight( new NeuralNet( ahead, aheadWeights ), c.Inputs, c.Choices.Sum(), spread );
+			if ( lesson.AheadSizes.Length > 0 && c.Curiosity > 0f )
+				c.Ahead = new Foresight( new NeuralNet( lesson.AheadSizes, lesson.AheadWeights ), c.Kind.Inputs, c.Kind.Choices.Sum(), lesson.Spread );
 		}
 	}
 }
 
 /// <summary>Everything one player does in practice.</summary>
-internal sealed class Record
+internal sealed class Record( Practice.Class c )
 {
-	const int Longest = 64;
-
-	readonly Practice.Class c;
-	readonly float[] chances, habits, remembers;
-	Practice.Fragment now;
+	readonly float[] remembers = new float[c.Kind.Remembers];
+	Fragment now;
 	float reward;
 	float[] expected;
-	bool open;
-
-	public Record( Practice.Class c, float[] habits )
-	{
-		(this.c, this.habits) = (c, habits);
-		chances = new float[c.Choices.Max()];
-		remembers = new float[c.Memory];
-	}
+	bool open, forgot;
 
 	public void Reward( float amount ) => reward += amount;
-	public void Note( string name, float value ) => c.Notes.Add( (name, value) );
-	public void Forget() => Array.Clear( remembers );
+	public void Note( string name, float value ) => c.Said.Add( (name, value) );
+
+	/// <summary>Lose everything they were remembering. The trainer has to know, or it would learn from what they no longer had on their mind.</summary>
+	public void Forget()
+	{
+		Array.Clear( remembers );
+		if ( open ) forgot = true;
+		else if ( now is { Steps: > 0 } ) now.Forgot[now.Steps - 1] = 1;
+		else if ( now is not null ) Array.Clear( now.Remembered );
+	}
 
 	public void RoundOver()
 	{
 		if ( open ) Close( true );
-		reward = 0f;
-		Array.Clear( remembers );
-		expected = null;
-	}
-
-	/// <summary>Choose one, by how likely each is.</summary>
-	static int Pick( ReadOnlySpan<float> likely )
-	{
-		var random = 0f;
-		foreach ( var x in likely ) random += x;
-		random *= Game.Random.Float();
-		var pick = 0;
-		while ( pick < likely.Length - 1 && (random -= likely[pick]) > 0f ) pick++;
-		return pick;
+		Forget();
+		(reward, expected) = (0f, null);
 	}
 
 	/// <summary>The last decision is over, and this is how it went.</summary>
 	void Close( bool ended )
 	{
-		now.Rewards.Add( reward );
-		now.Ended.Add( ended );
+		(now.Rewards[now.Steps], now.Ended[now.Steps], now.Forgot[now.Steps]) = (reward, (byte)(ended ? 1 : 0), (byte)(forgot ? 1 : 0));
 		now.Steps++;
-		reward = 0f;
-		open = false;
+		(reward, open, forgot) = (0f, false, false);
 	}
 
-	public void Decide( Senses senses, Senses truths, byte[] chosen )
+	/// <summary>Finish with the last decision and get ready for another. Returns what to think with, or null if there's nothing yet and it's been chosen by chance.</summary>
+	public (NeuralNet Net, float[] Memory) Begin( Senses senses, byte[] chosen )
 	{
-		if ( senses.Count != c.Inputs )
-			throw new Exception( $"{c.Name} saw {senses.Count} numbers this time and {c.Inputs} at first. It has to be the same every time." );
+		if ( senses.Count != c.Kind.Inputs )
+			throw new Exception( $"{c.Kind.Name} saw {senses.Count} numbers this time and {c.Kind.Inputs} at first. It has to be the same every time." );
 
 		// Nothing to go on until the trainer sends the first network
 		if ( c.Net is null )
 		{
-			for ( int g = 0, start = 0; g < chosen.Length; start += c.Choices[g++] )
-				chosen[g] = (byte)(habits is null ? Game.Random.Int( 0, c.Choices[g] - 1 ) : Pick( habits.AsSpan( start, c.Choices[g] ) ));
+			var likely = (c.Kind.Habits ?? Enumerable.Repeat( 1f, c.Kind.Choices.Sum() )).Select( x => MathF.Log( MathF.Max( x, 1e-4f ) ) ).ToArray();
+			Scores.Choose( likely, c.Kind.Choices, chosen, 1f, Game.Random );
 			reward = 0f;
-			return;
+			return default;
 		}
 
 		if ( expected is not null && open ) reward += c.Curiosity * c.Ahead.Surprise( expected, senses.All );
 		if ( open )
 			Close( false );
-		if ( now is not null && (now.Steps >= Longest || (now.Version != c.Version && now.Steps >= Longest / 2)) )
+		if ( now is not null && (now.Steps >= Fragment.Longest || (now.Version != c.Version && now.Steps >= Fragment.Longest / 2)) )
 		{
-			now.After = senses.All.ToArray();
+			senses.All.CopyTo( now.After );
 			c.Finished.Add( now );
 			now = null;
 		}
-		now ??= new Practice.Fragment { Version = c.Version, Remembered = remembers.ToArray() };
-
-		senses.CopyTo( c.Net.Input );
-		var scores = c.Net.Think( remembers );
-		var logChance = 0f;
-		for ( int g = 0, start = 0; g < chosen.Length; start += c.Choices[g++] )
+		if ( now is null )
 		{
-			var part = chances.AsSpan( 0, c.Choices[g] );
-			Scores.ToChances( scores.AsSpan( start, c.Choices[g] ), part );
-			var pick = Pick( part );
-			chosen[g] = (byte)pick;
-			logChance += MathF.Log( part[pick] + 1e-10f );
-			now.Chosen.Add( (byte)pick );
+			now = c.Spare.TryPop( out var spare ) ? spare : new Fragment( c.Kind );
+			now.Clear();
+			now.Version = c.Version;
+			remembers.CopyTo( now.Remembered, 0 );
 		}
-		foreach ( var x in senses.All ) now.Seen.Add( x );
-		foreach ( var x in truths.All ) now.Wondered.Add( x );
-		if ( c.Ahead is not null ) expected = c.Ahead.Next( c.Net.OnItsMind, c.Choices, chosen ).ToArray();
-		now.Chances.Add( logChance );
-		open = true;
+		return (c.Net, remembers);
+	}
+
+	/// <summary>Choose, and keep a record of it.</summary>
+	/// <param name="scores">What the network made of it.</param>
+	/// <param name="mind">What was on their mind.</param>
+	public void Decide( Senses senses, Senses truths, byte[] chosen, float[] scores, ReadOnlySpan<float> mind )
+	{
+		now.See( senses.All );
+		now.LogChances[now.Steps] = Scores.Choose( scores, c.Kind.Choices, chosen, 1f, Game.Random );
+		chosen.CopyTo( now.Choices, now.Steps * chosen.Length );
+		truths.All.CopyTo( now.Wondered.AsSpan( now.Steps * c.Kind.Wonders ) );
+		if ( c.Ahead is not null ) expected = c.Ahead.Next( mind, c.Kind.Choices, chosen ).ToArray();
+
+		// Whatever happened between rounds wasn't their doing
+		(reward, open) = (0f, true);
 	}
 
 	/// <summary>The player is gone. What they did still counts, if they saw their round through.</summary>
 	public void Leave()
 	{
-		if ( now is null || open || now.Steps == 0 || !now.Ended[^1] )
+		if ( now is null || open || now.Steps == 0 || now.Ended[now.Steps - 1] == 0 )
 			return;
 		c.Finished.Add( now );
 		now = null;

@@ -13,14 +13,14 @@ namespace Sandbrain;
 /// </summary>
 sealed partial class Copy
 {
-	/// <param name="Key">The key people press for it, to recognise prompts such as "Hold E".</param>
-	public sealed record Button( string Name, string Key, bool Hold, bool WhileMoving );
-
 	public string Project { get; }
 	public string Title { get; }
 	public List<Button> Buttons { get; } = new();
 	public HashSet<string> Types { get; } = new();
 	public HashSet<string> Readers { get; } = new();
+
+	/// <summary>The names of its files of code.</summary>
+	public HashSet<string> Files { get; } = new();
 
 	static readonly string[] folders = ["Assets", "Code", "code", "Libraries", "Localization", "ProjectSettings", ".sbox"];
 
@@ -36,6 +36,8 @@ sealed partial class Copy
 	private static partial Regex NamesButton();
 	[GeneratedRegex( @"\b(?:class|struct|record)\s+(\w+)" )]
 	private static partial Regex NamesType();
+	[GeneratedRegex( @"^\s*namespace\s+Sandbrain\s*[;{]", RegexOptions.Multiline )]
+	private static partial Regex IsSandbrain();
 
 	public Copy( string project, string to )
 	{
@@ -43,6 +45,13 @@ sealed partial class Copy
 		var about = JsonNode.Parse( File.ReadAllText( project ) );
 		Title = (string)about["Title"] ?? (string)about["Ident"];
 		about["Ident"] = (string)about["Ident"] + "_playtest";
+
+		// Code that's compiled for debugging can be many times slower, and nobody's going to debug this
+		if ( about["Metadata"] is JsonObject metadata )
+		{
+			if ( metadata["Compiler"] is not JsonObject ) metadata["Compiler"] = new JsonObject();
+			metadata["Compiler"]["ReleaseMode"] = "Release";
+		}
 		Directory.CreateDirectory( to );
 		foreach ( var old in Directory.GetFiles( to, "*.sbproj" ) ) File.Delete( old );
 		Project = Path.Combine( to, Path.GetFileName( project ) );
@@ -70,10 +79,12 @@ sealed partial class Copy
 					continue;
 				}
 
-				// The game may have an older s&brain of its own. Everyone gets the same one
-				if ( installed.ContainsKey( Path.GetFileName( file ) ) ) { wanted.Remove( target ); continue; }
+				// The game may have an older s&brain of its own, in files with other names. Everyone gets the same one, and any players the
+				// game has trained stay
 				var code = File.ReadAllText( file );
-				if ( !parts.Contains( "Sandbrain" ) ) Read( code, file );
+				var ours = IsSandbrain().IsMatch( code );
+				if ( ours && !code.Contains( ": SavedBrain" ) ) { wanted.Remove( target ); continue; }
+				if ( !ours ) Read( code, file );
 				File.WriteAllText( target, ReadsKey().Replace( ReadsButton().Replace( code, "global::Sandbrain.Keys.$1" ), "global::Sandbrain.Keys.Keyboard$1" ) );
 			}
 
@@ -90,10 +101,11 @@ sealed partial class Copy
 				if ( !wanted.Contains( file ) && (file.EndsWith( ".cs" ) || file.EndsWith( ".razor" ) || file.EndsWith( ".scene" )) ) File.Delete( file );
 
 		foreach ( var name in used.Where( n => !separate.Contains( n.ToLowerInvariant() ) ).OrderBy( n => n ) )
-			Buttons.Add( new Button( name, name.StartsWith( "key:" ) ? name[4..] : known.GetValueOrDefault( name ), held.Contains( name ) || onTheMove.Skip( 1 ).Contains( name.ToLowerInvariant() ), onTheMove.Contains( name.ToLowerInvariant() ) ) );
+			Buttons.Add( new Button { Name = name, Key = name.StartsWith( "key:" ) ? name[4..] : known.GetValueOrDefault( name ), Hold = held.Contains( name ) || onTheMove.Skip( 1 ).Contains( name.ToLowerInvariant() ), WhileMoving = onTheMove.Contains( name.ToLowerInvariant() ) } );
 
 		void Read( string code, string file )
 		{
+			Files.Add( Path.GetFileName( file ) );
 			foreach ( Match m in NamesType().Matches( code ) )
 			{
 				Types.Add( m.Groups[1].Value );

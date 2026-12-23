@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Sandbox;
 
 namespace Sandbrain;
@@ -36,6 +37,12 @@ public abstract class LearnedPlayer : Component
 	public virtual int Memory => 0;
 
 	/// <summary>
+	/// How many pages of notes they keep, for facts that change: which rooms are empty, who has the key. It's better than
+	/// <see cref="Memory"/> at replacing one thing it knows without losing the others. They can have both. 4 is plenty.
+	/// </summary>
+	public virtual int Notes => 0;
+
+	/// <summary>
 	/// Have them predict what they'll sense next, all the time. It teaches their memory what's worth keeping, and lets
 	/// them be surprised. They need a <see cref="Memory"/> for it.
 	/// </summary>
@@ -67,9 +74,21 @@ public abstract class LearnedPlayer : Component
 		return ahead.Imagine( Own ?? Brains.Find( BrainName ), thoughts, remembers, Choices, chosen, steps, Random.Shared );
 	}
 
-	/// <summary>How unexpected the latest moment was. 0 is just as they thought, and 1 is as if they knew nothing.</summary>
-	public float Surprise { get; private set; }
-	float[] expected, thoughts;
+	/// <summary>
+	/// How unexpected the latest moment was. 0 is just as they thought, and 1 is as if they knew nothing. It takes as long to work
+	/// out as another thought, so it's 0 until the decision after the first time you ask.
+	/// </summary>
+	public float Surprise
+	{
+		get
+		{
+			watched = true;
+			return surprise;
+		}
+	}
+	float surprise;
+	bool watched;
+	float[] thoughts;
 
 	/// <summary>How far ahead they care, per decision. 0.99 is about 100 decisions.</summary>
 	public virtual float Patience => 0.99f;
@@ -103,7 +122,6 @@ public abstract class LearnedPlayer : Component
 	byte[] chosen;
 	float[] remembers;
 	LifeLearner life;
-	float untilThought = -1f;
 
 	/// <summary>Something good happened, or something bad if it's below zero. Only matters to those who are learning.</summary>
 	protected void Reward( float amount )
@@ -118,7 +136,8 @@ public abstract class LearnedPlayer : Component
 		record?.RoundOver();
 		life?.RoundOver();
 		if ( remembers is not null ) Array.Clear( remembers );
-		expected = thoughts = null;
+		thoughts = null;
+		deciding = false;
 	}
 
 	/// <summary>Lose everything they were remembering.</summary>
@@ -131,63 +150,130 @@ public abstract class LearnedPlayer : Component
 	/// <summary>Keep track of a number, such as how long they lasted. The trainer shows you the average.</summary>
 	protected void Note( string name, float value ) => record?.Note( name, value );
 
-	/// <summary>Called every physics tick, before anybody's own OnFixedUpdate.</summary>
-	internal void Tick( float delta )
+	/// <summary>
+	/// How far they are through the time between two thoughts, or -1 before the first. Players who share a network think at the same
+	/// moment, up to four of them, because that takes half as long. The others think at other moments, so that it isn't all in one frame.
+	/// </summary>
+	float clock = -1f;
+	bool owed, skip;
+
+	internal void Join( List<LearnedPlayer> players )
 	{
-		// Start at different moments, so they don't all think on the same tick
-		if ( untilThought < 0f )
-			untilThought = Game.Random.Float( 0f, ThinkEvery );
+		if ( clock >= 0f ) return;
+		var alike = players.Where( p => p.clock >= 0f && p.BrainName == BrainName && p.ThinkEvery == ThinkEvery ).ToArray();
+		clock = alike.Length % NeuralNet.Seats > 0 ? alike[^1].clock : Game.Random.Float( 0f, ThinkEvery );
+	}
 
-		untilThought -= delta;
-		if ( untilThought > 0.0001f || !Playing )
-			return;
-		untilThought += ThinkEvery;
-		if ( untilThought < 0f )
-			untilThought = ThinkEvery;
+	/// <summary>Whether it's time to think. Somebody who couldn't play when their turn came gets it as soon as they can, and is back in step after that.</summary>
+	internal bool IsDue( float delta )
+	{
+		var late = owed;
+		clock += delta;
+		if ( clock >= ThinkEvery - 0.0001f )
+		{
+			clock = MathF.Min( clock - ThinkEvery, ThinkEvery );
+			(owed, skip) = (owed || !skip, false);
+		}
+		if ( !owed ) return false;
+		owed = false;
+		if ( !Playing )
+		{
+			owed = true;
+			return false;
+		}
+		skip = late && clock > ThinkEvery * 0.5f;
+		return true;
+	}
 
+	float complained = -1000f;
+
+	/// <summary>Something went wrong in this player's own code. The others carry on without them.</summary>
+	internal void Fail( Exception e )
+	{
+		(Thinking, deciding) = (null, false);
+		if ( RealTime.Now - complained < 5f ) return;
+		complained = RealTime.Now;
+		Log.Error( e );
+	}
+
+	/// <summary>The network they're about to think with, or null if they haven't one.</summary>
+	internal NeuralNet Thinking { get; private set; }
+	internal float[] Remembering { get; private set; }
+	bool deciding;
+
+	/// <summary>Take in what's around them, ready to think about it.</summary>
+	internal void Sense()
+	{
 		senses.Clear();
-		Look( senses );
+		using ( new Practice.Timed( Practice.Part.Senses ) ) Look( senses );
+		Practice.Decisions++;
 		chosen ??= new byte[Choices.Length];
+		deciding = true;
+		Thinking = null;
 
 		if ( Practice.Teaches( this ) )
 		{
 			truths.Clear();
 			Wonder( truths );
 			record ??= Practice.Join( this, senses.Count, truths.Count );
-			record.Decide( senses, truths, chosen );
-			Act( chosen );
+			(Thinking, Remembering) = record.Begin( senses, chosen );
 			return;
 		}
 
 		var brain = Own ?? Brains.Find( BrainName );
 		if ( brain is null )
+		{
+			deciding = false;
 			return;
-		if ( KeepsLearning && life is null )
+		}
+		if ( !KeepsLearning ) life = null;
+		else if ( life is null || life.Net != Own )
 		{
 			brain = Own ??= brain.Copy();
 			life = new LifeLearner( Own, Choices ) { Patience = Patience };
 		}
 		if ( brain.Sizes[0] != senses.Count )
 			throw new Exception( $"{BrainName} was trained to see {brain.Sizes[0]} numbers, but Look added {senses.Count}. Train it again." );
+		if ( brain.Sizes[^1] != Choices.Sum() )
+			throw new Exception( $"{BrainName} was trained to choose from {brain.Sizes[^1]} options, but Choices has {Choices.Sum()}. Train it again." );
+		// They may have been given a different network since they last thought, and what they remember has to fit it
+		if ( brain.Remembers > 0 && remembers?.Length != brain.Remembers ) remembers = new float[brain.Remembers];
+		(Thinking, Remembering) = (brain, remembers);
+	}
 
-		senses.CopyTo( brain.Input );
-		if ( brain.Memory > 0 ) remembers ??= new float[brain.Memory];
+	/// <summary>Sit down to think, alongside others who use the same network.</summary>
+	internal void Sit( int seat ) => senses.CopyTo( Thinking.InputOf( seat ) );
+
+	/// <summary>Make up their mind, now that they've thought.</summary>
+	internal void Decide( int seat )
+	{
+		var brain = Thinking;
+		Thinking = null;
+		if ( Practice.Teaches( this ) )
+		{
+			record.Decide( senses, truths, chosen, brain.OutputOf( seat ), brain.OnTheMindOf( seat ) );
+			return;
+		}
+
 		var ahead = LooksAhead ? Brains.FindAhead( BrainName ) : null;
-		if ( ahead is not null && expected is not null ) Surprise = ahead.Surprise( expected, senses.All );
-		var scores = brain.Think( remembers );
+		if ( watched && ahead is not null && thoughts?.Length == brain.OnItsMind.Length ) surprise = ahead.Surprise( ahead.Next( thoughts, Choices, chosen ), senses.All );
 		// Somebody who's learning has to try things, so they never settle entirely
 		var loose = MathX.Lerp( 3f, 0f, Skill.Clamp( 0f, 1f ) );
 		if ( life is not null ) loose = MathF.Max( loose, 1f );
-		for ( int g = 0, start = 0; g < Choices.Length; start += Choices[g++] )
-			chosen[g] = (byte)Scores.Choose( scores, start, Choices[g], loose, Game.Random.Float() );
+		Scores.Choose( brain.OutputOf( seat ), Choices, chosen, loose, Game.Random );
 		life?.Did( chosen );
 		if ( ahead is not null )
 		{
-			thoughts ??= new float[brain.OnItsMind.Length];
-			brain.OnItsMind.CopyTo( thoughts );
-			expected = ahead.Next( thoughts, Choices, chosen ).ToArray();
+			if ( thoughts?.Length != brain.OnItsMind.Length ) thoughts = new float[brain.OnItsMind.Length];
+			brain.OnTheMindOf( seat ).CopyTo( thoughts );
 		}
-		Act( chosen );
+	}
+
+	/// <summary>Do what they decided, unless something somebody else just did means they can't.</summary>
+	internal void Do()
+	{
+		if ( deciding && Active && Playing ) Act( chosen );
+		deciding = false;
 	}
 
 	protected override void OnDestroy() => record?.Leave();
@@ -217,7 +303,28 @@ public sealed class Senses
 	public void Add( bool value ) => Add( value ? 1f : 0f );
 	public void Add( Vector2 value ) { Add( value.x ); Add( value.y ); }
 	public void Add( Vector3 value ) { Add( value.x ); Add( value.y ); Add( value.z ); }
-	public void Add( ReadOnlySpan<float> all ) { foreach ( var value in all ) Add( value ); }
+	public void Add( ReadOnlySpan<float> all )
+	{
+		if ( Count + all.Length > values.Length )
+			Array.Resize( ref values, Math.Max( Count * 2, Count + all.Length ) );
+		all.CopyTo( values.AsSpan( Count ) );
+
+		// Anything times zero is zero, unless it's infinite or isn't a number
+		float a = 0f, b = 0f, c = 0f, d = 0f;
+		var i = 0;
+		for ( ; i + 4 <= all.Length; i += 4 )
+		{
+			var some = all.Slice( i, 4 );
+			a += some[0] * 0f;
+			b += some[1] * 0f;
+			c += some[2] * 0f;
+			d += some[3] * 0f;
+		}
+		for ( ; i < all.Length; i++ ) a += all[i] * 0f;
+		if ( a + b + c + d != 0f )
+			for ( var n = Count; n < Count + all.Length; n++ ) if ( !float.IsFinite( values[n] ) ) values[n] = 0f;
+		Count += all.Length;
+	}
 }
 
 /// <summary>Gives every learned player its turn to think.</summary>
@@ -231,12 +338,58 @@ public sealed class LearnedPlayers : GameObjectSystem<LearnedPlayers>
 		Listen( Stage.StartUpdate, 0, () => Practice.Frame( Scene ), "Practice" );
 	}
 
+	readonly List<LearnedPlayer> ready = new();
+	readonly LearnedPlayer[] seated = new LearnedPlayer[NeuralNet.Seats];
+	readonly float[][] memories = new float[NeuralNet.Seats][];
+
 	void Think()
 	{
+		// While a scene's only being edited, nobody in it should be doing anything
+		if ( Scene.IsEditor ) return;
 		players.Clear();
+		ready.Clear();
 		Scene.GetAll( players );
+
+		// In a multiplayer game, whoever a player belongs to does their thinking
+		players.RemoveAll( p => !p.IsValid() || !p.Active || p.IsProxy );
+
+		// If something's wrong with one player, the rest carry on
 		foreach ( var player in players )
-			if ( player.IsValid() && player.Active )
-				player.Tick( Time.Delta );
+			try { player.Join( players ); }
+			catch ( Exception e ) { player.Fail( e ); }
+		foreach ( var player in players )
+			try { if ( player.IsDue( Time.Delta ) ) ready.Add( player ); }
+			catch ( Exception e ) { player.Fail( e ); }
+		if ( ready.Count == 0 ) return;
+
+		// They all look, then they all think, and then they all do something about it
+		foreach ( var player in ready )
+			try { player.Sense(); }
+			catch ( Exception e ) { player.Fail( e ); }
+		ThinkTogether();
+		foreach ( var player in ready )
+			try { player.Do(); }
+			catch ( Exception e ) { player.Fail( e ); }
+	}
+
+	void ThinkTogether()
+	{
+		using var _ = new Practice.Timed( Practice.Part.Keeping );
+		for ( var i = 0; i < ready.Count; i++ )
+		{
+			if ( ready[i].Thinking is not { } brain ) continue;
+			var count = 0;
+			for ( var n = i; n < ready.Count && count < seated.Length; n++ )
+			{
+				if ( ready[n].Thinking != brain ) continue;
+				ready[n].Sit( count );
+				memories[count] = ready[n].Remembering;
+				seated[count++] = ready[n];
+			}
+			using ( new Practice.Timed( Practice.Part.Thinking ) ) brain.ThinkTogether( count, memories );
+			for ( var seat = 0; seat < count; seat++ )
+				try { seated[seat].Decide( seat ); }
+				catch ( Exception e ) { seated[seat].Fail( e ); }
+		}
 	}
 }

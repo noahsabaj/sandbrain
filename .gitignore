@@ -6,3 +6,6 @@ obj/
 Football/Code/Sandbrain/*
 !Football/Code/Sandbrain/Brains/
 *.before
+
+# What practice keeps, to carry on from
+.sandbrain/
