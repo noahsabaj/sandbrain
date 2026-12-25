@@ -1,116 +1,114 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.Intrinsics;
+using System.Numerics;
+using V = System.Numerics.Vector<float>;
 
 namespace Sandbrain;
 
 /// <summary>
-/// A tanh network with hand-written gradients, run on many samples at once. They can be steps in time for several players, in which
-/// case it can remember things from one to the next, just as <see cref="NeuralNet"/> does.
+/// A network that's being taught: it does what its <see cref="Plan"/> says for many samples at once, and then goes back through it the other
+/// way, to see how every weight should have been different. The samples can be steps in time for several players, so that they can remember
+/// things from one to the next, just as a <see cref="Thinker"/> does.
 /// All weights live in one array, laid out as NeuralNet expects: each layer's weights by output, then its biases.
 /// </summary>
 public sealed unsafe class Network
 {
-	const int Width = Notebook.Width, PageSize = Notebook.PageSize;
-
-	public readonly int[] Sizes;
+	public readonly Plan Plan;
 	public readonly float[] Parameters;
 
-	/// <summary>How many numbers it remembers from one step to the next, how many pages of notes, and how much that is altogether.</summary>
-	public readonly int Memory, Notes;
-	public int Remembers => Memory + Notes * PageSize;
-
-	/// <summary>How much the last layer works from: what they made of what they saw, and what they remember.</summary>
-	public int Mind => Layers[^1].From;
-
-	internal readonly record struct Layer( int From, int To, int Weights )
+	readonly record struct Layer( int From, int To, int Weights )
 	{
 		public int Biases => Weights + From * To;
 	}
-	internal readonly Layer[] Layers;
+	readonly Layer[] layers;
+	readonly float[] mean, square;
+	readonly int[] count = [0];
 
-	// The layers that work out what to remember, if there are any
-	Layer Gates => Layers[Sizes.Length - 2];
-	Layer Orders => Layers[^2];
+	/// <summary>
+	/// Where the weights from some of a layer's inputs are laid out twice more, for working forwards and for working back, if there's no
+	/// special hardware for it. It's all of its inputs, unless some of them have to wait for what's remembered.
+	/// </summary>
+	readonly record struct Strip( int Layer, int First, int Some, int Across, int Back );
+	readonly Strip[] strips;
+	readonly Matrix.Aligned packed;
 
-	// The same weights by input instead of by output, which the forward pass wants if there's no special hardware
-	readonly float[] turned, mean, square;
-	int step;
+	/// <summary>What there is to do for every moment at once, what goes a moment at a time, and what comes after that. Each layer with where its weights are laid out.</summary>
+	readonly (Plan.Step Do, Strip Strip)[][] steps;
+	readonly (Block Was, Block Now)[] kept;
+	readonly int[] rows;
+	readonly int remembers, recalled;
 
-	/// <summary>How many steps the longest memories last to begin with.</summary>
-	const float Longest = 1024f;
-
-	public Network( int[] sizes, ref Rng rng, float lastScale, int memory = 0, int notes = 0 )
+	/// <param name="net">What it knows to begin with.</param>
+	public Network( NeuralNet net )
 	{
-		(Sizes, Memory, Notes) = (sizes, memory, notes);
-		var count = 0;
-		Layers = NeuralNet.Shape( sizes, memory, notes ).Select( s => new Layer( s.From, s.To, (count += (s.From + 1) * s.To) - (s.From + 1) * s.To ) ).ToArray();
-		(Parameters, turned, mean, square) = (new float[count], new float[count], new float[count], new float[count]);
-		foreach ( var l in Layers )
-			for ( var i = 0; i < l.From * l.To; i++ )
-				Parameters[l.Weights + i] = MathF.Sqrt( -2f * MathF.Log( 1f - rng.Float() * 0.999999f ) ) * MathF.Cos( MathF.PI * 2f * rng.Float() ) * (l == Layers[^1] ? lastScale : 1f) / MathF.Sqrt( l.From );
+		var plan = net.Plan;
+		(Plan, kept, rows, remembers, recalled) = (plan, plan.Kept, plan.Rows, plan.Remembers, plan.Recalled);
+		var total = 0;
+		layers = plan.Layers.Select( s => new Layer( s.From, s.To, (total += (s.From + 1) * s.To) - (s.From + 1) * s.To ) ).ToArray();
+		(Parameters, mean, square) = (net.GetParameters(), new float[total], new float[total]);
 
-		// Some memories start out fleeting, and others last for a thousand steps. If they all faded quickly to begin with,
-		// nothing from long ago would be left to learn from
-		for ( var i = 0; i < memory; i++ )
-			Parameters[Gates.Biases + i] = -MathF.Log( MathF.Pow( Longest, rng.Float() ) );
-		for ( var page = 0; page < notes; page++ )
+		var (room, all) = (0, new Dictionary<(int, int, int), Strip>());
+		steps = plan.Steps.Select( part => part.Select( s =>
 		{
-			// The same for pages of notes, from a page that fades in four steps to one that lasts. They start out writing lightly
-			var kept = MathF.Pow( 0.5f, 1f / (4f * MathF.Pow( Longest / 4f, notes == 1 ? 1f : page / (notes - 1f) )) );
-			var first = page * Notebook.Orders + Width * 3;
-			(Parameters[Orders.Biases + first], Parameters[Orders.Biases + first + 1]) = (-1.5f, MathF.Log( kept / (1f - kept) ));
-			foreach ( ref var weight in Parameters.AsSpan( Orders.Weights + first * Orders.From, Orders.From * 2 ) ) weight *= 0.1f;
-		}
+			if ( s.Op != Op.Layer ) return (s, default);
+			if ( !all.TryGetValue( (s.Number, s.First, s.A.Length), out var strip ) )
+			{
+				strip = all[(s.Number, s.First, s.A.Length)] = new( s.Number, s.First, s.A.Length, room, room + Matrix.Room( s.A.Length, s.To.Length ) );
+				room = strip.Back + Matrix.Room( s.To.Length, s.A.Length );
+			}
+			return (s, strip);
+		} ).ToArray() ).ToArray();
+		(strips, packed) = (all.Values.ToArray(), Matrix.HasHardware ? null : new Matrix.Aligned( room ));
 		Changed();
 	}
 
-	/// <summary>Call after changing Parameters.</summary>
+	/// <summary>Call after changing Parameters. Or do each of the packs, side by side.</summary>
 	public void Changed()
 	{
-		if ( Matrix.HasHardware ) return;
-		foreach ( var l in Layers )
-			for ( var o = 0; o < l.To; o++ )
-				for ( var i = 0; i < l.From; i++ )
-					turned[l.Weights + i * l.To + o] = Parameters[l.Weights + o * l.From + i];
+		for ( var n = 0; n < Packs; n++ ) Pack( n );
 	}
 
-	/// <summary>Per-thread working space for up to <c>Capacity</c> samples.</summary>
+	public int Packs => packed is null ? 0 : strips.Length * 2;
+	public void Pack( int n )
+	{
+		var s = strips[n / 2];
+		var l = layers[s.Layer];
+		fixed ( float* w = &Parameters[l.Weights + s.First] )
+			if ( n % 2 == 0 ) Matrix.Pack( w, s.Some, l.To, 1, l.From, packed.Start + s.Across );
+			else Matrix.Pack( w, l.To, s.Some, l.From, 1, packed.Start + s.Back );
+	}
+
+	/// <summary>Per-thread working space for up to <c>Capacity</c> samples: everything the plan comes to, and how wrong each of it was.</summary>
 	public sealed class Tape
 	{
 		public readonly int Capacity;
-		public readonly float[][] Values, Errors;
 		public readonly float[] Gradient;
-
-		/// <summary>What the last layer works from, which is what's on their mind.</summary>
-		public readonly float[] After, AfterError;
-
-		/// <summary>How that should have been different for some other reason, such as to predict better. Added in by Backward, and then cleared.</summary>
-		public readonly float[] AlsoWrong;
-
-		// Everything remembered before and after each step, and what came out of the layers that work out what to remember
-		public readonly float[] Before, BeforeError, Remembered, RememberedError, Change, ChangeError, Asked, AskedError;
-		public readonly (float Look, float Key)[] Scales;
+		public bool HasGradient;
+		internal readonly float[][] Values, Errors;
+		internal readonly Matrix.Aligned Strip;
+		readonly Network net;
 
 		/// <param name="input">Something to work from, if it's already somewhere else.</param>
 		public Tape( Network n, int capacity, float[] input = null )
 		{
 			float[] Room( int each ) => new float[each * capacity];
-			Capacity = capacity;
-			(Values, Errors) = (Array.ConvertAll( n.Sizes, Room ), Array.ConvertAll( n.Sizes, Room ));
+			(net, Capacity, Gradient) = (n, capacity, new float[n.Parameters.Length]);
+			(Values, Errors) = (Array.ConvertAll( n.rows, Room ), Array.ConvertAll( n.rows, Room ));
 			if ( input is not null ) Values[0] = input;
-			Gradient = new float[n.Parameters.Length];
-			AlsoWrong = Room( n.Mind );
-			(After, AfterError) = n.Remembers > 0 ? (Room( n.Mind ), Room( n.Mind )) : (Values[^2], Errors[^2]);
-			(Before, BeforeError, Remembered, RememberedError) = (Room( n.Remembers ), Room( n.Remembers ), Room( n.Remembers ), Room( n.Remembers ));
-			(Change, ChangeError) = (Room( n.Memory * 2 ), Room( n.Memory * 2 ));
-			(Asked, AskedError, Scales) = (Room( n.Notes * Notebook.Orders ), Room( n.Notes * Notebook.Orders ), new (float, float)[n.Notes * capacity]);
+			Strip = n.packed is null ? null : new( Matrix.Room( Deep, n.strips.Max( s => s.Some ) ) );
 		}
 		public float[] Input => Values[0];
-		public float[] Output => Values[^1];
-		public float[] OutputError => Errors[^1];
+		public float[] Mind => Values[net.Plan.Mind.Of];
+		public float[] Output => Values[net.Plan.Out.Of];
+		public float[] OutputError => Errors[net.Plan.Out.Of];
+
+		/// <summary>Everything somebody remembers after one of the samples.</summary>
+		public void Remembered( int sample, Span<float> to )
+		{
+			foreach ( var (was, now) in net.kept ) Of( Values, now, sample ).CopyTo( to.Slice( was.At, was.Length ) );
+		}
+		internal Span<float> Of( float[][] all, Block x, int n ) => all[x.Of].AsSpan( n * net.rows[x.Of] + x.At, x.Length );
 	}
 
 	/// <summary>
@@ -118,194 +116,216 @@ public sealed unsafe class Network
 	/// </summary>
 	/// <param name="start">What each player remembers at the start, if they remember anything.</param>
 	/// <param name="fresh">For each sample, whether it's the start of a new round, with nothing remembered.</param>
-	public float[] Forward( Tape t, int players, int steps = 1, float[] start = null, bool[] fresh = null )
+	public float[] Forward( Tape t, int players, int moments = 1, float[] start = null, bool[] fresh = null )
 	{
-		var count = players * steps;
-		for ( var l = 0; l < Sizes.Length - 2; l++ )
+		var samples = players * moments;
+		foreach ( var (s, strip) in steps[0] ) Do( t, s, strip, 0, samples );
+		for ( var first = 0; first < samples && remembers > 0; first += players )
 		{
-			Across( Layers[l], t.Values[l], 0, Sizes[l], t.Values[l + 1], 0, count );
-			Rows.Change<Squash>( t.Values[l + 1].AsSpan( 0, count * Sizes[l + 1] ) );
+			for ( var n = first; n < first + players; n++ )
+			{
+				var was = t.Values[recalled].AsSpan( n * remembers, remembers );
+				if ( fresh[n] ) was.Clear();
+				else if ( first == 0 ) start.AsSpan( n * remembers, remembers ).CopyTo( was );
+				else t.Remembered( n - players, was );
+			}
+			foreach ( var (s, strip) in steps[1] ) Do( t, s, strip, first, players );
 		}
-		if ( Remembers > 0 ) Remember( t, players, steps, start, fresh );
-		Across( Layers[^1], t.After, 0, Mind, t.Output, 0, count );
+		foreach ( var (s, strip) in steps[2] ) Do( t, s, strip, 0, samples );
 		return t.Output;
 	}
 
-	void Remember( Tape t, int players, int steps, float[] start, bool[] fresh )
-	{
-		int seen = Sizes[^2], both = seen + Memory, all = Remembers;
-		var hidden = t.Values[^2];
-
-		// What they see can be dealt with for every step at once, and only what they remember has to wait for the step before
-		if ( Memory > 0 ) Across( Gates, hidden, 0, seen, t.Change, 0, players * steps, 0, seen );
-		if ( Notes > 0 ) Across( Orders, hidden, 0, seen, t.Asked, 0, players * steps );
-		for ( var first = 0; first < players * steps; first += players )
-		{
-			for ( var n = first; n < first + players; n++ )
-				if ( fresh[n] ) Array.Clear( t.Before, n * all, all );
-				else if ( first == 0 ) Array.Copy( start, n * all, t.Before, n * all, all );
-				else Array.Copy( t.Remembered, (n - players) * all, t.Before, n * all, all );
-			if ( Memory > 0 ) Across( Gates, t.Before, first * all, all, t.Change, first * Memory * 2, players, seen, Memory );
-			for ( var n = first; n < first + players; n++ )
-			{
-				Span<float> was = t.Before.AsSpan( n * all, all ), now = t.Remembered.AsSpan( n * all, all ), after = t.After.AsSpan( n * Mind, Mind );
-				hidden.AsSpan( n * seen, seen ).CopyTo( after );
-				if ( Memory > 0 )
-				{
-					Span<float> gate = Gated( t.Change, n ), fresher = Fresh( t.Change, n );
-					Rows.Change<Gate>( gate );
-					Rows.Change<Squash>( fresher );
-					gate.CopyTo( now );
-					Rows.Change<Between>( now[..Memory], was[..Memory], fresher );
-					now[..Memory].CopyTo( after[seen..] );
-				}
-				was[Memory..].CopyTo( now[Memory..] );
-				for ( var page = 0; page < Notes; page++ )
-					t.Scales[n * Notes + page] = Notebook.Use( Order( t.Asked, n, page ), Page( now, page ), after.Slice( both + page * Width, Width ) );
-			}
-		}
-	}
-
-	Span<float> Gated( float[] change, int n ) => change.AsSpan( n * Memory * 2, Memory );
-	Span<float> Fresh( float[] change, int n ) => change.AsSpan( n * Memory * 2 + Memory, Memory );
-	Span<float> Order( float[] asked, int n, int page ) => asked.AsSpan( (n * Notes + page) * Notebook.Orders, Notebook.Orders );
-	Span<float> Page( Span<float> remembered, int page ) => remembered.Slice( Memory + page * PageSize, PageSize );
-
 	/// <summary>Add these samples' gradients, given the errors already written to OutputError.</summary>
-	/// <param name="toInputs">Also work out how the inputs should have been different, in Errors[0].</param>
-	public void Backward( Tape t, int players, int steps = 1, bool[] fresh = null, bool toInputs = false )
+	public void Backward( Tape t, int players, int moments = 1, bool[] fresh = null )
 	{
-		var count = players * steps;
-		Gather( Layers[^1], t.After, Mind, t.OutputError, t, count );
-		Back( Layers[^1], t.OutputError, 0, t.AfterError, 0, Mind, count );
-		Rows.Change<AddScaled>( t.AfterError.AsSpan( 0, count * Mind ), t.AlsoWrong );
-		Array.Clear( t.AlsoWrong );
-		if ( Remembers > 0 ) Recall( t, players, steps, fresh );
-		for ( var l = Sizes.Length - 3; l >= 0; l-- )
+		var samples = players * moments;
+		for ( var row = 0; row < rows.Length; row++ )
+			if ( row != Plan.Out.Of ) Array.Clear( t.Errors[row], 0, samples * rows[row] );
+		t.HasGradient = true;
+
+		void Back( int part, int first, int count )
 		{
-			Rows.Change<Slope>( t.Errors[l + 1].AsSpan( 0, count * Sizes[l + 1] ), t.Values[l + 1] );
-			Gather( Layers[l], t.Values[l], Sizes[l], t.Errors[l + 1], t, count );
-			if ( l > 0 || toInputs ) Back( Layers[l], t.Errors[l + 1], 0, t.Errors[l], 0, Sizes[l], count );
+			for ( var n = steps[part].Length - 1; n >= 0; n-- ) Undo( t, steps[part][n].Do, steps[part][n].Strip, first, count );
 		}
+		Back( 2, 0, samples );
+		for ( var first = samples - players; first >= 0 && remembers > 0; first -= players )
+		{
+			Back( 1, first, players );
+
+			// What was remembered came from the moment before, unless that was another round
+			for ( var n = first; n < first + players && first > 0; n++ )
+				if ( !fresh[n] ) foreach ( var (was, now) in kept ) Rows.Change<AddScaled>( t.Of( t.Errors, now, n - players ), t.Of( t.Errors, was, n ) );
+		}
+		Back( 0, 0, samples );
+
+		// By now it's known how wrong everything was that came out of every layer, for every sample
+		foreach ( var part in steps ) foreach ( var (s, strip) in part ) if ( s.Op == Op.Layer ) Gather( t, s, strip, samples );
 	}
 
-	/// <summary>Work back from the last step to the first, to see how what was remembered should have been different, and so what was made of what they saw.</summary>
-	void Recall( Tape t, int players, int steps, bool[] fresh )
+	// --- Each of the operations, and the way back ---
+
+	void Do( Tape t, in Plan.Step s, in Strip strip, int first, int count )
 	{
-		int count = players * steps, seen = Sizes[^2], both = seen + Memory, all = Remembers;
-		Array.Clear( t.RememberedError, 0, count * all );
-		for ( var n = 0; n < count; n++ ) Array.Copy( t.AfterError, n * Mind + seen, t.RememberedError, n * all, Memory );
-		Span<float> unused = stackalloc float[all];
-		for ( var first = count - players; first >= 0; first -= players )
+		if ( s.Op == Op.Layer )
 		{
-			for ( var n = first; n < first + players && Memory > 0; n++ )
+			Across( t, s, strip, first, count );
+			if ( s.Then == Op.See ) return;
+			foreach ( var some in Together( s.To, first, count ) ) Curve( t.Values[s.To.Of].AsSpan( some ), s.Then );
+			return;
+		}
+		for ( var n = first; n < first + count; n++ )
+		{
+			Span<float> to = t.Of( t.Values, s.To, n ), a = t.Of( t.Values, s.A, n ), b = s.B.Length > 0 ? t.Of( t.Values, s.B, n ) : default;
+			switch ( s.Op )
 			{
-				var error = t.RememberedError.AsSpan( n * all, Memory );
-				error.CopyTo( Gated( t.ChangeError, n ) );
-				error.CopyTo( Fresh( t.ChangeError, n ) );
-				Rows.Change<GateSlope>( Gated( t.ChangeError, n ), Gated( t.Change, n ), Fresh( t.Change, n ), t.Before.AsSpan( n * all, Memory ) );
-				Rows.Change<FreshSlope>( Fresh( t.ChangeError, n ), Gated( t.Change, n ), Fresh( t.Change, n ) );
+				case Op.Tanh or Op.Sigmoid:
+					a.CopyTo( to );
+					Curve( to, s.Op );
+					break;
+				case Op.Add: Rows.Change<Plus>( to, a, b, by: s.By ); break;
+				case Op.Times:
+					if ( b.Length == 1 ) Rows.Change<Scaled>( to, a, by: b[0] );
+					else Rows.Change<Product>( to, a, b );
+					break;
+				case Op.Norm or Op.Unit:
+					Rows.Change<Scaled>( to, to, by: Measure( a, s.Op, to ) );
+					break;
+				case Op.Softmax: Scores.ToChances( a, to ); break;
+				case Op.Multiply:
+					int deep = a.Length / s.Number, wide = b.Length / deep;
+					to.Clear();
+					for ( var row = 0; row < s.Number; row++ )
+						if ( wide == 1 ) to[row] = Rows.Dot( a.Slice( row * deep, deep ), b );
+						else for ( var d = 0; d < deep; d++ ) Rows.Change<AddScaled>( to.Slice( row * wide, wide ), b.Slice( d * wide, wide ), by: a[row * deep + d] );
+					break;
+				case Op.Join: a.CopyTo( to ); break;
 			}
-			if ( Memory > 0 ) Back( Gates, t.ChangeError, first * Memory * 2, t.BeforeError, first * all, all, players, seen, Memory );
-			for ( var n = first; n < first + players; n++ )
+		}
+	}
+
+	/// <summary>How wrong what went into a step was, from how wrong what came out of it was. It adds to whatever else was wrong with it.</summary>
+	void Undo( Tape t, in Plan.Step s, in Strip strip, int first, int count )
+	{
+		if ( s.Op == Op.Layer )
+		{
+			if ( s.Then != Op.See ) foreach ( var some in Together( s.To, first, count ) ) Slope( t.Errors[s.To.Of].AsSpan( some ), t.Values[s.To.Of].AsSpan( some ), s.Then );
+			if ( s.A.Of != 0 ) Back( t, s, strip, first, count );
+			return;
+		}
+		for ( var n = first; n < first + count; n++ )
+		{
+			Span<float> wrong = t.Of( t.Errors, s.To, n ), to = t.Of( t.Values, s.To, n ), a = t.Of( t.Values, s.A, n ), aWrong = t.Of( t.Errors, s.A, n );
+			Span<float> b = s.B.Length > 0 ? t.Of( t.Values, s.B, n ) : default, bWrong = s.B.Length > 0 ? t.Of( t.Errors, s.B, n ) : default;
+			switch ( s.Op )
 			{
-				Span<float> error = t.RememberedError.AsSpan( n * all, all ), before = first == 0 || fresh[n] ? unused : t.RememberedError.AsSpan( (n - players) * all, all );
-				if ( Memory > 0 ) Rows.Change<AddKept>( before[..Memory], t.BeforeError.AsSpan( n * all, Memory ), error[..Memory], Gated( t.Change, n ) );
-				for ( var page = 0; page < Notes; page++ )
-					Unuse( t.Scales[n * Notes + page], Order( t.Asked, n, page ), Page( t.Before.AsSpan( n * all, all ), page ), Page( t.Remembered.AsSpan( n * all, all ), page ),
-						t.AfterError.AsSpan( n * Mind + both + page * Width, Width ), Page( error, page ), Order( t.AskedError, n, page ), Page( before, page ) );
+				case Op.Tanh or Op.Sigmoid:
+					Slope( wrong, to, s.Op );
+					if ( s.To != s.A ) Rows.Change<AddScaled>( aWrong, wrong );
+					break;
+				case Op.Add:
+					Rows.Change<AddScaled>( aWrong, wrong );
+					Rows.Change<AddScaled>( bWrong, wrong, by: s.By );
+					break;
+				case Op.Times:
+					if ( b.Length == 1 )
+					{
+						Rows.Change<AddScaled>( aWrong, wrong, by: b[0] );
+						bWrong[0] += Rows.Dot( wrong, a );
+						break;
+					}
+					Rows.Change<AddProduct>( aWrong, wrong, b );
+					Rows.Change<AddProduct>( bWrong, wrong, a );
+					break;
+				case Op.Norm or Op.Unit:
+					// Only a change of direction matters, because however large they are they're all scaled to the same length
+					var scale = Measure( a, s.Op );
+					Rows.Change<AddScaled>( aWrong, wrong, by: scale );
+					Rows.Change<AddScaled>( aWrong, to, by: -scale * Rows.Dot( wrong, to ) / (s.Op == Op.Norm ? a.Length : 1) );
+					if ( s.Op == Op.Norm ) Rows.Change<Shifted>( aWrong, by: -scale * Rows.Sum( wrong ) / a.Length );
+					break;
+				case Op.Softmax:
+					var usual = Rows.Dot( wrong, to );
+					Rows.Change<AddProduct>( aWrong, wrong, to );
+					Rows.Change<AddScaled>( aWrong, to, by: -usual );
+					break;
+				case Op.Multiply:
+					int deep = a.Length / s.Number, wide = b.Length / deep;
+					for ( var row = 0; row < s.Number; row++ )
+						if ( wide == 1 )
+						{
+							Rows.Change<AddScaled>( aWrong.Slice( row * deep, deep ), b, by: wrong[row] );
+							Rows.Change<AddScaled>( bWrong, a.Slice( row * deep, deep ), by: wrong[row] );
+						}
+						else for ( var d = 0; d < deep; d++ )
+						{
+							aWrong[row * deep + d] += Rows.Dot( wrong.Slice( row * wide, wide ), b.Slice( d * wide, wide ) );
+							Rows.Change<AddScaled>( bWrong.Slice( d * wide, wide ), wrong.Slice( row * wide, wide ), by: a[row * deep + d] );
+						}
+					break;
+				case Op.Join: Rows.Change<AddScaled>( aWrong, wrong ); break;
 			}
 		}
-
-		var hidden = t.Errors[^2];
-		for ( var n = 0; n < count; n++ ) Array.Copy( t.AfterError, n * Mind, hidden, n * seen, seen );
-		if ( Memory > 0 )
-		{
-			Gather( Gates, t.Values[^2], seen, t.ChangeError, t, count, 0, seen );
-			Gather( Gates, t.Before, all, t.ChangeError, t, count, seen, Memory );
-			Back( Gates, t.ChangeError, 0, hidden, 0, seen, count, 0, seen, add: true );
-		}
-		if ( Notes == 0 ) return;
-		Gather( Orders, t.Values[^2], seen, t.AskedError, t, count );
-		Back( Orders, t.AskedError, 0, hidden, 0, seen, count, add: true );
 	}
 
-	/// <summary>
-	/// Work back through <see cref="Notebook.Use"/>: how its orders, and what was on the page before, should have been different.
-	/// </summary>
-	/// <param name="orders">What the orders came to.</param>
-	/// <param name="was">The page before.</param>
-	/// <param name="now">The page after.</param>
-	/// <param name="foundError">How wrong what was looked up was.</param>
-	/// <param name="pageError">How wrong the page left behind was, for the sake of everything later.</param>
-	static void Unuse( (float Look, float Key) scales, ReadOnlySpan<float> orders, ReadOnlySpan<float> was, ReadOnlySpan<float> now, ReadOnlySpan<float> foundError, Span<float> pageError, Span<float> ordersError, Span<float> before )
+	static void Curve( Span<float> x, Op op ) { if ( op == Op.Tanh ) Rows.Change<Squash>( x ); else Rows.Change<Gate>( x ); }
+	static void Slope( Span<float> wrong, ReadOnlySpan<float> x, Op op ) { if ( op == Op.Tanh ) Rows.Change<Slope>( wrong, x ); else Rows.Change<GateSlope>( wrong, x ); }
+
+	/// <summary>What some numbers are to be scaled by, and how far each is from where they're measured from.</summary>
+	static float Measure( ReadOnlySpan<float> x, Op op, Span<float> off )
 	{
-		ReadOnlySpan<float> look = orders[..Width], key = orders.Slice( Width, Width ), note = orders.Slice( Width * 2, Width );
-		Span<float> lookError = ordersError[..Width], keyError = ordersError.Slice( Width, Width );
-		var (firmly, kept, firmlyError, keptError) = (orders[Width * 3], orders[Width * 3 + 1], 0f, 0f);
-		ordersError.Clear();
-		for ( var row = 0; row < Width; row++ )
-		{
-			ReadOnlySpan<float> page = was.Slice( row * Width, Width );
-			var wrong = pageError.Slice( row * Width, Width );
+		x.CopyTo( off );
+		if ( op == Op.Norm ) Rows.Change<Shifted>( off, by: -Rows.Sum( x ) / x.Length );
+		return 1f / MathF.Sqrt( Rows.Dot( off, off ) / (op == Op.Unit ? 1 : x.Length) + 1e-6f );
+	}
+	static float Measure( ReadOnlySpan<float> x, Op op ) => Measure( x, op, stackalloc float[x.Length] );
 
-			// It was read from after it was written on
-			Rows.Change<AddScaled>( wrong, look, by: foundError[row] );
-			Rows.Change<AddScaled>( lookError, now.Slice( row * Width, Width ), by: foundError[row] );
+	/// <summary>A step's layer, and how long the rows are that it takes from and that it puts something into.</summary>
+	(Layer Layer, int From, int To) Sizes( in Plan.Step s ) => (layers[s.Number], rows[s.A.Of], rows[s.To.Of]);
 
-			var there = Rows.Dot( page, key );
-			var miss = note[row] - kept * there;
-			var changeError = Rows.Dot( wrong, key );
-			Rows.Change<AddScaled>( keyError, wrong, by: firmly * miss );
-			Rows.Change<AddScaled>( keyError, page, by: -changeError * firmly * kept );
-			firmlyError += changeError * miss;
-			keptError += Rows.Dot( wrong, page ) - changeError * firmly * there;
-			ordersError[Width * 2 + row] = changeError * firmly * (1f - note[row] * note[row]);
-			Rows.Change<AddScaled>( before.Slice( row * Width, Width ), wrong, by: kept );
-			Rows.Change<AddScaled>( before.Slice( row * Width, Width ), key, by: -changeError * firmly * kept );
-		}
-
-		// They're all scaled to the same length, so only a change of direction matters
-		void Turn( ReadOnlySpan<float> x, Span<float> error, float scale )
-		{
-			var along = Rows.Dot( x, error );
-			for ( var i = 0; i < Width; i++ ) error[i] = (error[i] - x[i] * along) * scale;
-		}
-		Turn( look, lookError, scales.Look );
-		Turn( key, keyError, scales.Key );
-		ordersError[Width * 3] = firmlyError * firmly * (1f - firmly);
-		ordersError[Width * 3 + 1] = keptError * kept * (1f - kept);
+	/// <summary>Where a block is for some samples: all in one if there's nothing between them, and otherwise one at a time.</summary>
+	IEnumerable<Range> Together( Block x, int first, int count )
+	{
+		var (row, whole) = (rows[x.Of], x.Length == rows[x.Of]);
+		for ( var n = first; n < first + count; n += whole ? count : 1 ) yield return new( n * row + x.At, n * row + x.At + x.Length * (whole ? count : 1) );
 	}
 
-	/// <summary>Put some samples through a layer, without squashing the result.</summary>
-	/// <param name="xStride">How far it is from one sample's inputs to the next's.</param>
-	/// <param name="first">Which of the layer's inputs these are, if it isn't all of them. The biases go in with the first.</param>
-	/// <param name="some">How many of its inputs these are.</param>
-	void Across( Layer l, float[] x, int xStart, int xStride, float[] y, int yStart, int count, int first = 0, int some = 0 )
+	/// <summary>Put some samples through a layer, or as much of it as can be done yet.</summary>
+	void Across( Tape t, in Plan.Step s, in Strip strip, int first, int count )
 	{
-		if ( first == 0 )
-			for ( var n = 0; n < count; n++ ) Array.Copy( Parameters, l.Biases, y, yStart + n * l.To, l.To );
-		fixed ( float* from = &x[xStart], to = &y[yStart], w = &Parameters[l.Weights + first], sideways = &turned[l.Weights + first * l.To] )
-			Matrix.MultiplyAdd( count, l.To, some > 0 ? some : l.From, from, xStride, false, Matrix.HasHardware ? w : sideways, Matrix.HasHardware ? l.From : l.To, Matrix.HasHardware, to, l.To );
-	}
-
-	/// <summary>Add up the gradient of a layer's weights, given what went in and how wrong what came out was.</summary>
-	void Gather( Layer l, float[] x, int xStride, float[] error, Tape t, int count, int first = 0, int some = 0 )
-	{
-		fixed ( float* from = x, wrong = error, g = &t.Gradient[l.Weights + first] )
-			Matrix.MultiplyAdd( l.To, some > 0 ? some : l.From, count, wrong, l.To, true, from, xStride, false, g, l.From );
-		for ( var n = 0; n < count && first == 0; n++ )
-			Rows.Change<AddScaled>( t.Gradient.AsSpan( l.Biases, l.To ), error.AsSpan( n * l.To, l.To ) );
+		var (l, from, to) = Sizes( s );
+		if ( s.Starts )
+			for ( var n = first; n < first + count; n++ ) Array.Copy( Parameters, l.Biases, t.Values[s.To.Of], n * to + s.To.At, l.To );
+		fixed ( float* x = &t.Values[s.A.Of][first * from + s.A.At], y = &t.Values[s.To.Of][first * to + s.To.At], w = &Parameters[l.Weights + s.First] )
+			if ( packed is null ) Matrix.MultiplyAdd( count, l.To, s.A.Length, x, from, false, w, l.From, true, y, to );
+			else Matrix.MultiplyAdd( count, l.To, s.A.Length, x, from, 1, packed.Start + strip.Across, y, to );
 	}
 
 	/// <summary>Work out how wrong a layer's inputs were from how wrong its outputs were.</summary>
-	void Back( Layer l, float[] error, int errorStart, float[] xError, int xStart, int xStride, int count, int first = 0, int some = 0, bool add = false )
+	void Back( Tape t, in Plan.Step s, in Strip strip, int first, int count )
 	{
-		if ( some == 0 ) some = l.From;
-		if ( !add )
-			for ( var n = 0; n < count; n++ ) Array.Clear( xError, xStart + n * xStride, some );
-		fixed ( float* wrong = &error[errorStart], to = &xError[xStart], w = &Parameters[l.Weights + first] )
-			Matrix.MultiplyAdd( count, some, l.To, wrong, l.To, false, w, l.From, false, to, xStride );
+		var (l, from, to) = Sizes( s );
+		fixed ( float* wrong = &t.Errors[s.To.Of][first * to + s.To.At], x = &t.Errors[s.A.Of][first * from + s.A.At], w = &Parameters[l.Weights + s.First] )
+			if ( packed is null ) Matrix.MultiplyAdd( count, s.A.Length, l.To, wrong, to, false, w, l.From, false, x, from );
+			else Matrix.MultiplyAdd( count, s.A.Length, l.To, wrong, to, 1, packed.Start + strip.Back, x, from );
+	}
+
+	/// <summary>How many samples' gradients are added up at once, so that what's needed fits in the processor's nearest memory.</summary>
+	const int Deep = 256;
+
+	/// <summary>Add up the gradient of a layer's weights, given what went in and how wrong what came out was.</summary>
+	void Gather( Tape t, in Plan.Step s, in Strip strip, int count )
+	{
+		var (l, from, to) = Sizes( s );
+		fixed ( float* x = &t.Values[s.A.Of][s.A.At], wrong = &t.Errors[s.To.Of][s.To.At], g = &t.Gradient[l.Weights + s.First] )
+			if ( packed is null ) Matrix.MultiplyAdd( l.To, s.A.Length, count, wrong, to, true, x, from, false, g, l.From );
+			else
+				for ( int n = 0, some; n < count; n += some )
+				{
+					some = Math.Min( Deep, count - n );
+					Matrix.Pack( x + n * from, some, s.A.Length, from, 1, t.Strip.Start );
+					Matrix.MultiplyAdd( l.To, s.A.Length, some, wrong + n * to, 1, to, t.Strip.Start, g, l.From );
+				}
+		for ( var n = 0; n < count && s.Starts; n++ ) Rows.Change<AddScaled>( t.Gradient.AsSpan( l.Biases, l.To ), t.Of( t.Errors, s.To, n ) );
 	}
 
 	// --- Learning. Each worker handles one slice of the weights, so the slices can be done side by side ---
@@ -315,11 +335,11 @@ public sealed unsafe class Network
 	(int From, int Length) Slice( int slice ) => (slice * SliceSize, Math.Min( SliceSize, Parameters.Length - slice * SliceSize ));
 
 	/// <summary>Add every tape's gradient into the first, clearing the others. Returns its squared length.</summary>
-	public double SumSlice( Tape[] tapes, int slice )
+	public double SumSlice( ReadOnlySpan<Tape> tapes, int slice )
 	{
 		var (from, length) = Slice( slice );
 		var sum = tapes[0].Gradient.AsSpan( from, length );
-		foreach ( var t in tapes.Skip( 1 ) )
+		foreach ( var t in tapes[1..] )
 		{
 			Rows.Change<AddScaled>( sum, t.Gradient.AsSpan( from, length ) );
 			Array.Clear( t.Gradient, from, length );
@@ -327,34 +347,26 @@ public sealed unsafe class Network
 		return Rows.Dot( sum, sum );
 	}
 
-	public void BeginStep() => step++;
+	public void BeginStep() => count[0]++;
 
 	/// <summary>One step of Adam, with the gradient limited to a length, after <see cref="SumSlice"/> and <see cref="BeginStep"/>.</summary>
 	/// <param name="squaredLength">What every slice's length came to.</param>
-	public void StepSlice( Tape[] tapes, int slice, float rate, double squaredLength, float maxLength )
+	public void StepSlice( Tape summed, int slice, float rate, double squaredLength, float maxLength )
 	{
 		var (from, length) = Slice( slice );
 		var clip = (float)Math.Min( 1.0, maxLength / (Math.Sqrt( squaredLength ) + 1e-8) );
-		var c1 = rate / (1f - MathF.Pow( 0.9f, step ));
-		var c2 = 1f / (1f - MathF.Pow( 0.999f, step ));
-		Span<float> p = Parameters.AsSpan( from, length ), m = mean.AsSpan( from, length ), v = square.AsSpan( from, length ), g = tapes[0].Gradient.AsSpan( from, length );
+		var c1 = rate / (1f - MathF.Pow( 0.9f, count[0] ));
+		var c2 = 1f / (1f - MathF.Pow( 0.999f, count[0] ));
+		Span<float> p = Parameters.AsSpan( from, length ), m = mean.AsSpan( from, length ), v = square.AsSpan( from, length ), g = summed.Gradient.AsSpan( from, length );
 		Rows.Change<Fade9>( m, g, by: clip );
 		Rows.Change<Fade999>( v, g, by: clip );
-		var i = 0;
-		for ( ; i + 4 <= length; i += 4 )
-			(Vector128.Create( (ReadOnlySpan<float>)p.Slice( i, 4 ) ) - Vector128.Create( (ReadOnlySpan<float>)m.Slice( i, 4 ) ) * c1 / (Vector128.Sqrt( Vector128.Create( (ReadOnlySpan<float>)v.Slice( i, 4 ) ) * c2 ) + Vector128.Create( 1e-5f ))).CopyTo( p.Slice( i, 4 ) );
+		var (i, n) = (0, V.Count);
+		for ( ; i + n <= length; i += n )
+			(new V( p.Slice( i, n ) ) - new V( m.Slice( i, n ) ) * c1 / (Vector.SquareRoot( new V( v.Slice( i, n ) ) * c2 ) + new V( 1e-5f ))).CopyTo( p.Slice( i, n ) );
 		for ( ; i < length; i++ ) p[i] -= c1 * m[i] / (MathF.Sqrt( v[i] * c2 ) + 1e-5f);
 		g.Clear();
 	}
 
-	/// <summary>Save or load everything it takes to carry on training.</summary>
-	internal void Pass( Parcel p )
-	{
-		var size = Parameters.Length;
-		p.Pass( ref size );
-		if ( size != Parameters.Length ) throw new ArgumentException( $"That was saved from a network with {size} weights, and this one has {Parameters.Length}" );
-		foreach ( var all in new[] { Parameters, mean, square } ) p.Pass( all, all.Length * 4 );
-		p.Pass( ref step );
-		Changed();
-	}
+	/// <summary>Everything it takes to carry on training.</summary>
+	internal (string, Array)[] Pieces( string whose ) => [($"{whose}.weights", Parameters), ($"{whose}.average gradients", mean), ($"{whose}.squared gradients", square), ($"{whose}.steps", count)];
 }

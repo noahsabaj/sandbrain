@@ -38,12 +38,14 @@ static class Fast
 	public static int At( int input, int block, int inputs ) => (block & ~3) * inputs + input * 4 + (block & 3);
 
 	/// <summary>Add input times weight to every output.</summary>
-	public static void AddInputs( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, Span<Float4> sum )
+	/// <param name="first">Which of the layer's inputs these start at.</param>
+	/// <param name="inputs">How many it has altogether.</param>
+	public static void AddInputs( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum )
 	{
 		for ( var b = 0; b < sum.Length; b += 4 )
 		{
 			// Each addition has to wait for the one before. With four sums on the go, there's always one that's ready
-			var w = weight.Slice( b * x.Length, x.Length * 4 );
+			var w = weight.Slice( b * inputs + first * 4, x.Length * 4 );
 			Sixteen s0 = new( sum.Slice( b, 4 ) ), s1 = default, s2 = default, s3 = default;
 			var i = 0;
 			for ( ; i + 4 <= x.Length; i += 4 )
@@ -67,14 +69,14 @@ static class Fast
 	/// The same for four at once, in about half the time of one after another. Most of the wait in thinking is for the weights
 	/// to arrive, and this way they only have to come once.
 	/// </summary>
-	public static void AddInputs( ReadOnlySpan<float> x0, ReadOnlySpan<float> x1, ReadOnlySpan<float> x2, ReadOnlySpan<float> x3, ReadOnlySpan<Float4> weight, Span<Float4> s0, Span<Float4> s1, Span<Float4> s2, Span<Float4> s3 )
+	public static void AddInputs( ReadOnlySpan<float> x0, ReadOnlySpan<float> x1, ReadOnlySpan<float> x2, ReadOnlySpan<float> x3, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> s0, Span<Float4> s1, Span<Float4> s2, Span<Float4> s3 )
 	{
 		x1 = x1[..x0.Length];
 		x2 = x2[..x0.Length];
 		x3 = x3[..x0.Length];
 		for ( var b = 0; b < s0.Length; b += 4 )
 		{
-			var w = weight.Slice( b * x0.Length, x0.Length * 4 );
+			var w = weight.Slice( b * inputs + first * 4, x0.Length * 4 );
 			Sixteen t0 = new( s0.Slice( b, 4 ) ), t1 = new( s1.Slice( b, 4 ) ), t2 = new( s2.Slice( b, 4 ) ), t3 = new( s3.Slice( b, 4 ) );
 			for ( var i = 0; i < x0.Length; i++ )
 			{
@@ -91,25 +93,49 @@ static class Fast
 		}
 	}
 
+	/// <summary>Tanh of a few numbers at once, none of them past <see cref="Most"/>: a ratio of two polynomials, good to a few parts in ten million.</summary>
+	/// <typeparam name="T">What they're kept in.</typeparam>
+	/// <typeparam name="With">How to do sums with that.</typeparam>
 	[MethodImpl( MethodImplOptions.AggressiveInlining )]
-	public static Float4 Tanh( Float4 x )
+	public static T Curve<T, With>( T x ) where With : struct, ISome<T>
 	{
-		// A ratio of two polynomials, good to a few parts in ten million. Past 7.9 the answer is 1
-		x = Float4.Clamp( x, new Float4( -7.9053111f ), new Float4( 7.9053111f ) );
-		var s = x * x;
-		var top = Float4.FusedMultiplyAdd( s, new Float4( -2.76076847742355e-16f ), new Float4( 2.00018790482477e-13f ) );
-		top = Float4.FusedMultiplyAdd( top, s, new Float4( -8.60467152213735e-11f ) );
-		top = Float4.FusedMultiplyAdd( top, s, new Float4( 5.12229709037114e-08f ) );
-		top = Float4.FusedMultiplyAdd( top, s, new Float4( 1.48572235717979e-05f ) );
-		top = Float4.FusedMultiplyAdd( top, s, new Float4( 6.37261928875436e-04f ) );
-		top = Float4.FusedMultiplyAdd( top, s, new Float4( 4.89352455891786e-03f ) );
-		var bottom = Float4.FusedMultiplyAdd( s, new Float4( 1.19825839466702e-06f ), new Float4( 1.18534705686654e-04f ) );
-		bottom = Float4.FusedMultiplyAdd( bottom, s, new Float4( 2.26843463243900e-03f ) );
-		bottom = Float4.FusedMultiplyAdd( bottom, s, new Float4( 4.89352518554385e-03f ) );
-		return x * top / bottom;
+		var s = With.Add( With.All( 0f ), x, x );
+		var top = With.Add( With.All( 2.00018790482477e-13f ), s, With.All( -2.76076847742355e-16f ) );
+		top = With.Add( With.All( -8.60467152213735e-11f ), top, s );
+		top = With.Add( With.All( 5.12229709037114e-08f ), top, s );
+		top = With.Add( With.All( 1.48572235717979e-05f ), top, s );
+		top = With.Add( With.All( 6.37261928875436e-04f ), top, s );
+		top = With.Add( With.All( 4.89352455891786e-03f ), top, s );
+		var bottom = With.Add( With.All( 1.18534705686654e-04f ), s, With.All( 1.19825839466702e-06f ) );
+		bottom = With.Add( With.All( 2.26843463243900e-03f ), bottom, s );
+		bottom = With.Add( With.All( 4.89352518554385e-03f ), bottom, s );
+		return With.Ratio( x, top, bottom );
 	}
+
+	/// <summary>From here on, tanh is 1.</summary>
+	public const float Most = 7.9053111f;
+
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	public static Float4 Tanh( Float4 x ) => Curve<Float4, ByFour>( Float4.Clamp( x, new( -Most ), new( Most ) ) );
 
 	/// <summary>1 / (1 + e^-x), which is the same curve as tanh with a different scale.</summary>
 	[MethodImpl( MethodImplOptions.AggressiveInlining )]
 	public static Float4 Sigmoid( Float4 x ) => (Tanh( x * 0.5f ) + Float4.One) * 0.5f;
+}
+
+/// <summary>The sums that a curve takes, for a few numbers at once. The game has four of them, and the trainer as many as its processor can manage.</summary>
+interface ISome<T>
+{
+	static abstract T All( float x );
+
+	/// <summary>to + a * b, and a * b / by.</summary>
+	static abstract T Add( T to, T a, T b );
+	static abstract T Ratio( T a, T b, T by );
+}
+
+struct ByFour : ISome<Float4>
+{
+	public static Float4 All( float x ) => new( x );
+	public static Float4 Add( Float4 to, Float4 a, Float4 b ) => Float4.FusedMultiplyAdd( a, b, to );
+	public static Float4 Ratio( Float4 a, Float4 b, Float4 by ) => a * b / by;
 }

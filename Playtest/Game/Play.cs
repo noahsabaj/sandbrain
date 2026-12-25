@@ -14,7 +14,11 @@ internal sealed class Play
 	public readonly TesterSettings Settings;
 	readonly Facts facts;
 	readonly Playtest test;
-	Explorer explorer;
+	readonly Explorer explorer;
+
+	/// <summary>Something in the scene to know it by. If it's gone, so is the scene.</summary>
+	GameObject marker;
+	float decideAt;
 
 	public GameObject Player { get; private set; }
 	public float Time { get; private set; }
@@ -32,10 +36,7 @@ internal sealed class Play
 	public Vector3 Position { get; private set; }
 	public Vector3 Velocity { get; private set; }
 	public bool OnGround { get; private set; }
-	public float StillFor { get; private set; }
-	public float SinceNews { get; private set; }
 	public float Height => controller.IsValid() ? controller.BodyHeight : 72f;
-	public bool Hovering => controller.IsValid() && controller.Hovered.IsValid();
 	public readonly List<Other> Others = new();
 
 	// What it wants to do. Directions are in the world, and turned into the game's own controls below
@@ -57,19 +58,12 @@ internal sealed class Play
 	readonly List<(float Time, Vector3 Position)> trail = new();
 	(string Button, float Until, bool Still) pressing;
 	string lastPressed;
-	float lastPressedAt = -10f, sinceWantedToMove;
+	float lastPressedAt = -10f;
 
 	public Play( Playtest test, Scene scene )
 	{
 		(this.test, Scene, Settings, facts) = (test, scene, test.Options, test.Facts);
-		Arrive( scene );
-	}
-
-	void Arrive( Scene scene )
-	{
-		var go = new GameObject( true, "s&brain tester" );
-		explorer = go.AddComponent<Explorer>();
-		explorer.Play = this;
+		(explorer, marker) = (new Explorer( this ), new GameObject( true, "s&brain tester" ));
 	}
 
 	/// <summary>
@@ -78,7 +72,7 @@ internal sealed class Play
 	/// </summary>
 	void Leave()
 	{
-		if ( Player is null ) { Arrive( Scene ); return; }
+		if ( Player is null ) { marker = new GameObject( true, "s&brain tester" ); return; }
 		var to = Scene.Source?.ResourcePath ?? Scene.Name;
 		facts.Seen[PlaySent.WentTo + to] = facts.Seen.GetValueOrDefault( PlaySent.WentTo + to ) + 1;
 		Happened[PlaySent.WentTo + to] = Time;
@@ -98,7 +92,7 @@ internal sealed class Play
 	Ground ground => test.Ground;
 
 	/// <summary>Whether there's a decision to make. Not while holding a button down or getting unstuck.</summary>
-	public bool Free => Player.IsValid() && ground is not null && escape is null && errands.Count == 0 && !(pressing.Still && Time < pressing.Until);
+	bool Free => Player.IsValid() && ground is not null && escape is null && errands.Count == 0 && !(pressing.Still && Time < pressing.Until);
 
 	// --- The player ---
 
@@ -165,6 +159,11 @@ internal sealed class Play
 	public void Tick()
 	{
 		if ( !Player.IsValid() ) return;
+		if ( Time >= decideAt && Free )
+		{
+			decideAt = Time + 0.25f;
+			explorer.Act();
+		}
 		SetMove();
 		if ( !controller.IsValid() || !controller.UseInputControls )
 			return;
@@ -210,9 +209,6 @@ internal sealed class Play
 
 	// --- Finding its way ---
 
-	public Vector3 Waypoint => along < path.Count ? path[along].Position : Position;
-	public Vector3 TargetPosition => target?.Position ?? Position;
-
 	/// <summary>Buttons to press here before going on: a prompt to answer, or something to try on arriving.</summary>
 	readonly Queue<string> errands = new();
 
@@ -238,7 +234,6 @@ internal sealed class Play
 			ChooseTarget();
 		if ( target == spot )
 		{
-			target.Arrivals++;
 			Arrive();
 			target = null;
 			return Vector3.Zero;
@@ -337,7 +332,7 @@ internal sealed class Play
 	public void After( float delta )
 	{
 		Time += delta;
-		if ( !explorer.IsValid() )
+		if ( !marker.IsValid() )
 		{
 			Leave();
 			return;
@@ -379,7 +374,6 @@ internal sealed class Play
 		Position = Player.WorldPosition;
 		Velocity = (Position - before) / WatchEvery;
 		OnGround = controller.IsValid() ? controller.IsOnGround : MathF.Abs( Velocity.z ) < 5f;
-		StillFor = Velocity.Length < 15f ? StillFor + WatchEvery : 0f;
 		if ( Time - (trail.Count > 0 ? trail[^1].Time : -1f) >= 0.5f )
 			trail.Add( (Time, Position) );
 
@@ -402,17 +396,12 @@ internal sealed class Play
 				here = ground.Explore( Scene, Position );
 		}
 		spot = here;
-		if ( !Been.TryGetValue( here, out var seconds ) )
-		{
-			here.Visits++;
-			explorer.Good( 0.3f / MathF.Sqrt( here.Visits ) );
-		}
+		if ( !Been.TryGetValue( here, out var seconds ) ) here.Visits++;
 		Been[here] = seconds + WatchEvery;
 	}
 
 	void WatchFacts()
 	{
-		SinceNews += WatchEvery;
 		facts.Look( Scene, now );
 		ReadPrompts();
 		var first = had.Count == 0;
@@ -421,10 +410,8 @@ internal sealed class Play
 		{
 			if ( !had.Add( fact ) || first ) continue;
 			var surprise = facts.Surprise( fact );
-			explorer.Good( surprise * 2f );
 			facts.Seen[fact] = facts.Seen.GetValueOrDefault( fact ) + 1;
 			Happened[fact] = Time;
-			if ( surprise > 0.05f ) SinceNews = 0f;
 			// Something may have opened
 			if ( surprise > 0.1f ) recheckAt = MathF.Max( Time + 1f, checkedAt + 10f );
 			if ( spot is not null && lastPressed is not null && Time - lastPressedAt < 2f )
@@ -480,7 +467,7 @@ internal sealed class Play
 		foreach ( var c in Scene.GetAllComponents<Component>() )
 		{
 			var go = c.GameObject;
-			if ( go == Player || go.IsAncestor( Player ) || Player.IsAncestor( go ) || !facts.IsTheGames( c.GetType() ) || go == explorer.GameObject ) continue;
+			if ( go == Player || go.IsAncestor( Player ) || Player.IsAncestor( go ) || !facts.IsTheGames( c.GetType() ) ) continue;
 			if ( !tracked.TryGetValue( go, out var other ) ) { tracked[go] = new Other { Who = go, Position = go.WorldPosition }; continue; }
 			if ( other.Position == go.WorldPosition ) continue;
 			other.Velocity = (go.WorldPosition - other.Position) / WatchEvery;
@@ -584,6 +571,5 @@ internal sealed class Play
 		Over = true;
 		Keys.LetGo();
 		Input.AnalogMove = default;
-		if ( explorer.IsValid() ) explorer.Finished();
 	}
 }

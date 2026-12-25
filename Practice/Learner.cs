@@ -24,6 +24,7 @@ sealed class Learner
 	readonly List<Fragment> waiting = new();
 	readonly ConcurrentBag<Fragment> spare = new();
 	readonly Dictionary<string, (double Sum, int Count)> notes = new();
+	Dictionary<string, double> results = new();
 	Task learning = Task.CompletedTask;
 	readonly string ending;
 	int version, rounds, late;
@@ -34,10 +35,10 @@ sealed class Learner
 	long total, before, reported;
 	double reward, unsure, lastReport;
 
-	public Learner( Kind kind, Options options, ulong seed )
+	public Learner( Kind kind, Options options, int seed )
 	{
 		Kind = kind;
-		ppo = new Ppo( kind.Inputs, kind.Choices, kind.Hidden, seed, kind.Habits.Length > 0 ? kind.Habits : null, kind.Memory, kind.LooksAhead, kind.Wonders, kind.Notes ) { Stretch = Math.Min( options.Whole( "stretch", 32 ), Fragment.Longest ) };
+		ppo = new Ppo( kind, seed ) { Stretch = Math.Min( options.Whole( "stretch", 32 ), Fragment.Longest ) };
 		ending = options["as", ""];
 		settings = new PpoSettings { Workers = 4, Patience = kind.Patience, Rate = options.Number( "rate", kind.Remembers > 0 ? 0.002f : 0.001f ), BatchSize = kind.Remembers > 0 ? options.Whole( "batch", 4096 ) : 1024, Epochs = options.Whole( "epochs", 4 ), Exploration = options.Number( "explore", 0.01f ) };
 	}
@@ -85,7 +86,7 @@ sealed class Learner
 	public void Learn( float progress, string post, string keep )
 	{
 		Finish();
-		var (lot, learned) = (waiting.ToArray(), total);
+		var lot = waiting.ToArray();
 		waiting.Clear();
 		Waiting = 0;
 		learning = Task.Factory.StartNew( () =>
@@ -94,7 +95,7 @@ sealed class Learner
 			HasLearned = true;
 			foreach ( var f in lot ) spare.Add( f );
 			Publish( post, progress );
-			if ( keep is not null ) Keep( keep, learned );
+			if ( keep is not null ) Keep( keep );
 		}, TaskCreationOptions.LongRunning );
 	}
 
@@ -102,50 +103,33 @@ sealed class Learner
 	public void Finish() => learning.GetAwaiter().GetResult();
 
 	/// <summary>Keep everything, in case training's cut off or there's more to do another day.</summary>
-	public void Keep( string folder ) => Keep( folder, total );
-
-	void Keep( string folder, long learned )
+	public void Keep( string folder )
 	{
-		using var p = new Parcel();
-		var about = About;
-		p.Pass( ref about );
-		p.Pass( ref learned );
-		ppo.Pass( p );
 		Directory.CreateDirectory( folder );
 
 		// Starting afresh might have been a mistake, so what was there is kept until the next time
 		var path = PathIn( folder );
 		if ( !resumed && File.Exists( path ) ) File.Copy( path, path + ".before", true );
 		resumed = true;
-		Leave( path, p.Seal() );
+		Leave( path, ppo.Keep() );
 	}
-
-	/// <summary>Everything about them that has to be the same for them to carry on from last time.</summary>
-	string About => $"{Kind.Name}, who sees {Kind.Inputs}, decides {string.Join( ' ', Kind.Choices )}, thinks with {string.Join( ' ', Kind.Hidden )}, remembers {Kind.Memory}, keeps {Kind.Notes} pages of notes and wonders about {Kind.Wonders} things{(Kind.LooksAhead ? ", looking ahead" : "")}";
-	string PathIn( string folder ) => Path.Combine( folder, Kind.Name + ending + ".state" );
+	string PathIn( string folder ) => Path.Combine( folder, "training_" + Package.FileFor( Kind.Name + ending ) );
 
 	/// <summary>Carry on from last time. Returns how many decisions it had learned from, or null if there's nothing to go on from.</summary>
 	public long? Resume( string folder )
 	{
 		var path = PathIn( folder );
 		if ( !File.Exists( path ) ) return null;
-		var bytes = File.ReadAllBytes( path );
-		using var p = new Parcel( bytes, bytes.Length );
-		var about = "";
-		p.Pass( ref about );
-		if ( about != About )
-			throw new Exception( $"{Kind.Name} isn't the same as last time, so it can't carry on. Leave out resume=true to start afresh.\nLast time: {about}\nNow:       {About}" );
-		p.Pass( ref total );
-		ppo.Pass( p );
+		try { ppo.Resume( File.ReadAllBytes( path ) ); }
+		catch ( ArgumentException e ) { throw new Exception( $"{Kind.Name} isn't the same as last time, so it can't carry on. Leave out resume=true to start afresh. {e.Message}" ); }
 		resumed = true;
-		return before = reported = total;
+		return before = reported = total = ppo.Decisions;
 	}
 
 	/// <summary>Give the games the latest network, and say how far through training it is.</summary>
 	public void Publish( string folder, float progress )
 	{
-		var ahead = ppo.ForesightSizes.Length > 0;
-		var lesson = new Lesson { Version = ++version, Progress = progress, Sizes = ppo.PolicySizes, Weights = ppo.PolicyForGame().GetParameters(), AheadSizes = ppo.ForesightSizes, AheadWeights = ahead ? ppo.ForesightForGame().GetParameters() : null, Spread = ahead ? ppo.InputScale.Spread : null };
+		var lesson = new Lesson { Version = ++version, Progress = progress, Net = ppo.ForGame() };
 		using var p = new Parcel();
 		lesson.Pass( p );
 		Leave( Path.Combine( folder, $"net_{Kind.Name}.bin" ), p.Seal() );
@@ -161,53 +145,26 @@ sealed class Learner
 	public string Report( double seconds )
 	{
 		var speed = (total - reported) / Math.Max( seconds - lastReport, 0.1 );
+		results = new[] { (Key: "reward a round", Value: reward / Math.Max( rounds, 1 )) }.Concat( notes.OrderBy( n => n.Key ).Select( n => (n.Key, n.Value.Sum / n.Value.Count) ) ).ToDictionary( x => x.Item1, x => x.Item2 );
 		var line = $"{seconds / 60,5:0.0} min  {Kind.Name}: {total / 1e6:0.00} million decisions ({speed:N0} a second), reward {reward / Math.Max( rounds, 1 ):0.00} a round, {unsure:0.00} unsure"
-			+ (Kind.LooksAhead ? $", foresees {ppo.Foresees:P0}" : "") + (Kind.Wonders > 0 ? $", guesses {ppo.Guesses:P0}" : "")
-			+ string.Concat( notes.OrderBy( n => n.Key ).Select( n => $", {n.Key} {n.Value.Sum / n.Value.Count:0.##}" ) ) + (late > 0 ? $", {late:N0} too late" : "");
+			+ string.Concat( results.Skip( 1 ).Select( r => $", {r.Key} {r.Value:0.##}" ) ) + (late > 0 ? $", {late:N0} too late" : "");
 		(reported, lastReport, reward, rounds, late) = (total, seconds, 0, 0, 0);
 		notes.Clear();
 		return line;
 	}
 
-	/// <summary>Write the network as code, so it's part of the game from then on.</summary>
+	/// <summary>Package the network, so it's part of the game from then on.</summary>
 	public string Save( string folder )
 	{
-		string Number( float x ) => x.ToString( "R", System.Globalization.CultureInfo.InvariantCulture ) + "f";
-		string List( float[] all ) => string.Join( ", ", all.Select( x => Number( (float)Math.Round( x, 5 ) ) ) );
-		string Whole( int[] all ) => string.Join( ", ", all );
-		var (name, middle, spread, ahead) = (Kind.Name + ending, ppo.InputScale.Middle, ppo.InputScale.Spread, "");
-		if ( ppo.ForesightSizes.Length > 0 )
-			ahead = $"\n\tpublic override int[] AheadSizes => [{Whole( ppo.ForesightSizes )}];\n\tpublic override string AheadData => \"{ppo.ForesightAsTaught().Save( out var aheadScale )}\";\n\tpublic override bool AheadIsScaled => true;\n\tpublic override float AheadScale => {Number( aheadScale )};";
-		var text = new NeuralNet( ppo.PolicySizes, ppo.Policy, Kind.Memory, Kind.Notes ).Save( out var scale );
-
-		// A short practice can come out worse than the last one, so that one's kept beside it
-		var path = Path.Combine( Directory.CreateDirectory( folder ).FullName, name + "Brain.cs" );
-		if ( File.Exists( path ) ) File.Copy( path, path + ".before", true );
-		File.WriteAllText( path, $$"""
-			// Trained by s&brain {{SandbrainVersion.Current}}. Don't edit it: practise again instead.
-			namespace Sandbrain;
-
-			public sealed class {{new string( name.Where( char.IsLetterOrDigit ).ToArray() )}}Brain : SavedBrain
-			{
-				public override string Name => "{{name}}";
-				public override int[] Sizes => [{{Whole( ppo.PolicySizes )}}];
-				public override int Memory => {{Kind.Memory}};
-				public override int Notes => {{Kind.Notes}};
-				public override float Scale => {{Number( scale )}};
-				public override float[] Middle => [{{List( middle )}}];
-				public override float[] Spread => [{{List( spread )}}];
-				public override string Data => "{{text}}";{{ahead}}
-			}
-
-			""" );
-		return path;
+		var name = Kind.Name + ending;
+		return $"{ppo.Save( Path.Combine( folder, Package.FileFor( name ) ), name, results: results )}\nin {folder}";
 	}
 }
 
 /// <summary>Collects what the games send, and teaches everyone in it.</summary>
 /// <param name="post">Where the games and this program leave things for each other.</param>
-/// <param name="kept">Where to keep what's been learned so far, if anywhere.</param>
-sealed class School( string post, Options options, string kept = null )
+/// <param name="kept">Where to keep what's been learned so far.</param>
+sealed class School( string post, Options options, string kept )
 {
 	public readonly Dictionary<string, Learner> Players = new();
 	public double? LearningSince { get; private set; }
@@ -228,7 +185,7 @@ sealed class School( string post, Options options, string kept = null )
 	/// <param name="length">Minutes to learn for.</param>
 	/// <param name="enough">Or how many decisions everybody has to learn from, if it's more than 0.</param>
 	/// <returns>Whether there was anything to do.</returns>
-	public bool Attend( double now, double length, double enough = 0 )
+	public bool Attend( double now, double length, double enough )
 	{
 		var found = false;
 		foreach ( var file in Directory.EnumerateFiles( post, "player_*.bin" ).ToArray() )
@@ -251,7 +208,7 @@ sealed class School( string post, Options options, string kept = null )
 		{
 			LearningSince ??= now;
 			Progress = enough > 0 ? Players.Values.Min( x => x.Practised ) / enough : (now - LearningSince.Value) / length;
-			var keep = kept is not null && now - keptAt[p] > 5;
+			var keep = now - keptAt[p] > 5;
 			if ( keep ) keptAt[p] = now;
 			p.Learn( (float)Math.Min( 1.0, Progress ), post, keep ? kept : null );
 			found = true;
@@ -259,14 +216,16 @@ sealed class School( string post, Options options, string kept = null )
 
 		void Meet( Parcel about )
 		{
-			var kind = new Kind();
+			var (version, kind) = ("", new Kind());
+			about.Pass( ref version );
+			if ( version != SandbrainVersion.Current ) throw new Exception( $"The game has another version of s&brain in it than this one, which is {SandbrainVersion.Current}. Run install.sh on it again" );
 			kind.Pass( about );
 			if ( Players.ContainsKey( kind.Name ) || (only is not null && only != kind.Name) ) return;
-			var p = Players[kind.Name] = new Learner( kind, options, (ulong)Random.Shared.NextInt64() );
+			var p = Players[kind.Name] = new Learner( kind, options, Random.Shared.Next() );
 			keptAt[p] = HeardAt = now;
 			if ( options["resume", "false"] == "true" && p.Resume( kept ) is { } before ) Console.WriteLine( $"{kind.Name} carries on from {before / 1e6:0.0} million decisions" );
 			p.Publish( post, 0f );
-			Console.WriteLine( $"{kind.Name}: sees {kind.Inputs} numbers, decides {string.Join( " and ", kind.Choices.Select( c => $"one of {c}" ) )}" );
+			Console.WriteLine( $"{kind.Name}: sees {kind.Sees.Total} numbers ({kind.Sees}), and decides {string.Join( " and ", kind.Decides.Select( d => $"{d.Name} out of {d.Length}".Trim() ) )}" );
 		}
 		return found;
 	}

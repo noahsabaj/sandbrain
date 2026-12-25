@@ -8,10 +8,21 @@ using Sandbrain;
 // simulating: this starts the game without a window, several times over, each running as fast as it can.
 //   dotnet run -c Release --project Practice -- ../my_game minutes=10
 
+if ( args is [var file] && file.EndsWith( ".safetensors" ) )
+{
+	try { Console.WriteLine( Label.Read( File.OpenRead( file ) ) ); }
+	catch ( Exception e ) when ( e is ArgumentException or IOException )
+	{
+		Console.WriteLine( e.Message );
+		return 1;
+	}
+	return 0;
+}
 var options = new Options( args, """
 	Teach a game's LearnedPlayers by playing the real game.
 
 	  dotnet run -c Release --project Practice -- <game folder> [options]
+	  dotnet run -c Release --project Practice -- <network file>          what it says about itself
 
 	  minutes=10     how long to practise
 	  decisions=     how many million decisions each kind of player practises for, instead of minutes. It's
@@ -66,8 +77,10 @@ return options.Try( () =>
 					Console.WriteLine( $"{p.Kind.Name} hadn't learned anything yet, so there's nothing to save" );
 					continue;
 				}
-				p.Keep( Path.Combine( home, ".sandbrain" ) );
-				Console.WriteLine( $"Saved {p.Save( Path.Combine( home, "Code", "Sandbrain", "Brains" ) )}" );
+
+				// What's kept to carry on from says which network it had got to, so that comes second
+				try { Console.WriteLine( $"Saved {p.Save( Path.Combine( home, "Code", "Sandbrain", "Brains" ) )}" ); }
+				finally { p.Keep( Path.Combine( home, ".sandbrain" ) ); }
 			}
 			catch ( Exception e ) { Console.WriteLine( $"{p.Kind.Name} couldn't be saved: {e.Message}" ); }
 	}

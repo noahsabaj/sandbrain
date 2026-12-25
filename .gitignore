@@ -9,3 +9,21 @@ Football/Code/Sandbrain/*
 
 # What practice keeps, to carry on from
 .sandbrain/
+
+# What s&box's editor leaves behind in Football and in the playtester's game
+Football/**/*.csproj
+Playtest/Faulty/**/*.csproj
+.vs/
+.vscode/
+Properties/
+*launchSettings.json
+*.sln
+*.slnx
+*idea
+.sbox/
+*.generated.*
+*.*_c
+!*.shader_c
+*.los
+*.vpk
+Exports/

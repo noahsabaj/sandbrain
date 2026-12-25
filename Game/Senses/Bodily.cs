@@ -113,7 +113,7 @@ public sealed class Eyes
 				var spot = Picture.AsSpan( i * 4, 4 );
 				(spot[0], spot[1], spot[2], spot[3]) = (near, color.r * light, color.g * light, color.b * light);
 			}
-			see.Add( Picture );
+			see.Add( "eyes", Picture );
 			return;
 		}
 
@@ -178,7 +178,7 @@ public sealed class Eyes
 			middles.RemoveRange( unseen, n - unseen );
 		}
 		middles.Clear();
-		see.Add( Picture );
+		see.Add( "eyes", Picture );
 	}
 
 	static int Closest( float[] all, float x )
@@ -186,62 +186,6 @@ public sealed class Eyes
 		var best = 0;
 		for ( var i = 1; i < all.Length; i++ ) if ( MathF.Abs( all[i] - x ) < MathF.Abs( all[best] - x ) ) best = i;
 		return best;
-	}
-}
-
-/// <summary>
-/// Knowing who's near: where the closest few are, as seen from here, and how they're moving compared with whoever's looking. It's only
-/// a handful of numbers, so it's quick to learn from, and <see cref="Eyes"/> don't say how things are moving. It's for people who have to
-/// get past each other, cars in traffic, or anybody chasing or being chased.
-/// </summary>
-public sealed class Nearby
-{
-	/// <summary>Tags of who to look out for.</summary>
-	public string[] Kinds { get; init; } = [];
-
-	/// <summary>How many of them they can keep track of at once, and from how far away.</summary>
-	public int Most { get; init; } = 3;
-	public float Range { get; init; } = 800f;
-
-	/// <summary>Whether they know about those they couldn't see from here, such as somebody behind a wall. They always know what's behind them.</summary>
-	public bool ThroughWalls { get; init; }
-
-	readonly List<(float Far, int Kind, Surroundings.Marked Who)> near = new();
-
-	/// <summary>Add the closest ones to somebody's senses, nearest first.</summary>
-	/// <param name="eye">Where they are, and which way they're facing.</param>
-	/// <param name="moving">How they're moving themselves.</param>
-	public void Look( Senses see, Scene scene, Transform eye, Vector3 moving, GameObject self )
-	{
-		var place = scene.GetSystem<Surroundings>();
-		near.Clear();
-		for ( var k = 0; k < Kinds.Length; k++ )
-			foreach ( var one in place.Tagged( Kinds[k] ) )
-				if ( one.Middle.Distance( eye.Position ) is var far && far < Range && one.Thing != self && !self.IsAncestor( one.Thing ) && !one.Thing.IsAncestor( self ) ) near.Add( (far, k, one) );
-		near.Sort( static ( a, b ) => a.Far.CompareTo( b.Far ) );
-
-		var (ahead, left, found) = (eye.Rotation.Forward.WithZ( 0f ).Normal, eye.Rotation.Left.WithZ( 0f ).Normal, 0);
-		foreach ( var (_, kind, who) in near )
-		{
-			if ( found == Most ) break;
-			if ( !ThroughWalls && !place.Clear( eye.Position, who.Middle, self, who.Thing ) ) continue;
-			var (away, going) = (who.Middle - eye.Position, who.Moving - moving);
-			Say( true, away.Dot( ahead ), away.Dot( left ), going.Dot( ahead ), going.Dot( left ), kind );
-			found++;
-		}
-
-		// Nobody is as good as somebody a long way off
-		for ( ; found < Most; found++ ) Say( false, Range, 0f, 0f, 0f, -1 );
-
-		void Say( bool there, float forwards, float across, float closing, float passing, int kind )
-		{
-			see.Add( there );
-			see.Add( forwards );
-			see.Add( across );
-			see.Add( closing );
-			see.Add( passing );
-			for ( var k = 0; k < Kinds.Length && Kinds.Length > 1; k++ ) see.Add( k == kind );
-		}
 	}
 }
 
@@ -364,7 +308,7 @@ public sealed class Ears
 				if ( kind >= 0 ) Heard[direction * layers + 1 + kind] = MathF.Max( Heard[direction * layers + 1 + kind], loud * share );
 			}
 		}
-		see.Add( Heard );
+		see.Add( "ears", Heard );
 	}
 }
 
@@ -378,7 +322,7 @@ public sealed class Noises : GameObjectSystem<Noises>
 		public string Kind;
 		public GameObject By;
 
-		/// <summary>What it's made of. See <see cref="Acoustics"/>.</summary>
+		/// <summary>What it's made of, for those with <see cref="RawEars"/>. Null is a dull thud.</summary>
 		public float[] Bands;
 		public Func<GameObject, bool> HeardBy;
 	}
@@ -394,7 +338,7 @@ public sealed class Noises : GameObjectSystem<Noises>
 	/// <param name="seconds">How long it goes on.</param>
 	/// <param name="heardBy">Who can hear it, if it isn't everybody. For finding out what difference it makes.</param>
 	public static void Make( Scene scene, Vector3 position, float loudness, string kind = "", GameObject by = null, float[] bands = null, float seconds = 0.08f, Func<GameObject, bool> heardBy = null )
-		=> scene.GetSystem<Noises>().Recent.Add( new Sound { Position = position, Loudness = loudness, Kind = kind, By = by, Bands = bands ?? Acoustics.Burst( loudness, 250f, 1.5f ), Lasts = seconds, HeardBy = heardBy } );
+		=> scene.GetSystem<Noises>().Recent.Add( new Sound { Position = position, Loudness = loudness, Kind = kind, By = by, Bands = bands, Lasts = seconds, HeardBy = heardBy } );
 
 	/// <summary>
 	/// How far a sound has to come to get from one place to another, and how much is in the way: 0 for nothing, 1 for a wall.
@@ -406,111 +350,6 @@ public sealed class Noises : GameObjectSystem<Noises>
 	{
 		foreach ( var sound in Recent ) sound.Since += Time.Delta;
 		Recent.RemoveAll( s => s.Since > 1.5f );
-	}
-}
-
-/// <summary>A <see cref="Throat"/> in the world, so that others can hear it.</summary>
-public sealed class Mouth
-{
-	public Throat Throat { get; init; } = new();
-
-	/// <summary>Changes what others hear, for finding out what it means to them. Its owner hears themselves as usual.</summary>
-	public Action<float[]> Garble;
-
-	/// <summary>Who hears the garbled version. Everybody else hears it as it is.</summary>
-	public Func<GameObject, bool> GarbledFor = _ => true;
-
-	const float Piece = 0.1f;
-	readonly float[] sum = new float[Acoustics.Bands], piece = new float[Acoustics.Bands];
-	float gathered;
-	int heard;
-
-	/// <summary>Call this every physics tick. The sound goes out a tenth of a second at a time.</summary>
-	public void Step( Scene scene, Vector3 mouth, GameObject self )
-	{
-		Throat.Step( Time.Delta );
-		gathered += Time.Delta;
-
-		// Listening in twice for each piece is enough to catch it changing
-		if ( gathered < Piece * (heard + 1) * 0.5f - 0.0001f ) return;
-		Throat.Sound( piece );
-		for ( var b = 0; b < sum.Length; b++ ) sum[b] += piece[b] * 0.5f;
-		if ( ++heard < 2 ) return;
-		heard = 0;
-		gathered -= Piece;
-		var reach = 0f;
-		foreach ( var x in sum ) reach += x;
-		if ( reach > 100f )
-		{
-			void Say( float[] said, Func<GameObject, bool> to ) => Noises.Make( scene, mouth, MathF.Sqrt( reach ), "voice", self, said, Piece, to );
-			var garbled = sum.AsSpan().ToArray();
-			Garble?.Invoke( garbled );
-			Say( sum.AsSpan().ToArray(), Garble is null ? null : who => who == self || !GarbledFor( who ) );
-			if ( Garble is not null ) Say( garbled, who => who != self && GarbledFor( who ) );
-		}
-		Array.Clear( sum );
-	}
-
-	public void Hush() { Throat.Relax(); Array.Clear( sum ); }
-}
-
-/// <summary>
-/// Hearing as it really is: two ears, and how loud each pitch is in each of them. Nothing says what a sound is or where it
-/// came from. Everything arrives mixed together, their own voice included, and they have to make sense of it.
-/// </summary>
-public sealed class RawEars
-{
-	/// <summary>How many moments they hear between one decision and the next.</summary>
-	public int Moments { get; init; } = 2;
-
-	/// <summary>How long that is altogether. It should be the time between their decisions.</summary>
-	public float Seconds { get; init; } = 0.2f;
-
-	/// <summary>How much hiss there always is. Anything quieter than this is lost in it.</summary>
-	public float Hiss { get; init; } = 0.4f;
-
-	/// <summary>How loud each pitch was: for each moment, the left ear from low to high, and then the right.</summary>
-	public float[] Heard { get; private set; } = [];
-	readonly Dictionary<GameObject, (float Distance, float Walls)> ways = new();
-
-	public void Listen( Senses see, Scene scene, Transform head, GameObject self )
-	{
-		const int bands = Acoustics.Bands;
-		if ( Heard.Length == 0 ) Heard = new float[Moments * 2 * bands];
-		Array.Clear( Heard );
-		var noises = scene.GetSystem<Noises>();
-		var moment = Seconds / Moments;
-		ways.Clear();
-		foreach ( var sound in noises.Recent )
-		{
-			// It began this long ago, and went on for a while
-			var (began, ended) = (sound.Since, sound.Since - sound.Lasts);
-			if ( ended >= Seconds || sound.Bands is null || sound.HeardBy?.Invoke( self ) == false ) continue;
-
-			var mine = sound.By == self;
-			var towards = sound.Position - head.Position;
-			if ( !mine && towards.LengthSquared > sound.Loudness * sound.Loudness * 4f ) continue;
-
-			// Everything somebody does comes from about the same place, so it takes about the same way here
-			(float Distance, float Walls) way = default;
-			var known = !mine && sound.By is not null && ways.TryGetValue( sound.By, out way );
-			var (distance, walls) = mine ? (120f, 0f) : known ? way : noises.Route is { } route ? route( sound.Position, head.Position )
-				: (towards.Length, scene.GetSystem<Surroundings>().Clear( head.Position, sound.Position + Vector3.Up * 20f, self, sound.By ) ? 0f : 1f);
-			if ( !mine && !known && sound.By is not null ) ways[sound.By] = (distance, walls);
-			var local = head.Rotation.Inverse * towards.Normal;
-			for ( var m = 0; m < Moments; m++ )
-			{
-				// Moments run from the oldest to the latest
-				var (from, to) = (Seconds - m * moment, Seconds - (m + 1) * moment);
-				var share = (MathF.Min( began, from ) - MathF.Max( ended, to )) / moment;
-				if ( share <= 0f ) continue;
-				var ears = Heard.AsSpan( m * 2 * bands, 2 * bands );
-				Acoustics.Reach( sound.Bands, distance, walls, mine ? 0f : local.x, mine ? 0f : local.y, ears[..bands], ears[bands..], MathF.Min( share, 1f ) );
-			}
-		}
-		for ( var i = 0; i < Heard.Length; i++ )
-			Heard[i] = Acoustics.Loudness( Heard[i] + Hiss * Game.Random.Float() );
-		see.Add( Heard );
 	}
 }
 
@@ -568,7 +407,7 @@ public sealed class Skin
 			var side = (int)MathF.Round( ((turn.Inverse * towards).EulerAngles.yaw + 360f) % 360f / 360f * Sides ) % Sides;
 			Felt[side * layers] = 1f;
 		}
-		see.Add( Felt );
+		see.Add( "skin", Felt );
 
 		// Whether they're standing on something, and which way it slopes
 		var (standing, slope) = (true, Vector3.Zero);
@@ -577,13 +416,13 @@ public sealed class Skin
 			var ground = scene.Trace.Sphere( Radius * 0.5f, body.Position + Vector3.Up * Radius, body.Position + Vector3.Down * 6f ).IgnoreGameObjectHierarchy( self ).Run();
 			(standing, slope) = (ground.Hit, ground.Hit ? turn.Inverse * ground.Normal.WithZ( 0f ) : Vector3.Zero);
 		}
-		see.Add( standing );
-		see.Add( slope );
+		see.Add( "skin", standing );
+		see.Add( "skin", slope );
 
 		// How they're moving, and any sudden change to it, such as walking into something
-		see.Add( turn.Inverse * velocity * 0.005f );
-		see.Add( turn.Inverse * (velocity - lastVelocity) * 0.005f );
-		see.Add( turn.Inverse * knock );
+		see.Add( "skin", turn.Inverse * velocity * 0.005f );
+		see.Add( "skin", turn.Inverse * (velocity - lastVelocity) * 0.005f );
+		see.Add( "skin", turn.Inverse * knock );
 		(lastVelocity, knock) = (velocity, Vector3.Zero);
 	}
 }

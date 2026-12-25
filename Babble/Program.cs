@@ -11,35 +11,21 @@ using Sandbrain;
 
 string Option( string name, string otherwise ) => args.Where( a => a.StartsWith( name + "=" ) ).Select( a => a[(name.Length + 1)..] ).FirstOrDefault( otherwise );
 var (things, seconds, seed) = (int.Parse( Option( "things", "4" ) ), double.Parse( Option( "seconds", "60" ) ), int.Parse( Option( "seed", "1" ) ));
-int[] choices = [.. Enumerable.Repeat( Throat.Levels, Throat.Muscles ), things];
-var ppo = new Ppo( things + 2 + 2 * Acoustics.Bands, choices, [96, 64], (ulong)seed, memory: 32 );
-ppo.Run( Enumerable.Range( 0, 384 ).Select( n => (IWorld)new Pair( things, seed * 1000 + n ) ).ToArray(), new PpoSettings { Rate = 0.003f, Patience = 0.95f, BatchSize = 4096, Epochs = 2, Workers = 8, Horizon = 50, Exploration = 0.01f, Seconds = seconds, ReportEvery = 5, Rescale = true },
+var player = new Kind
+{
+	Sees = [("thing", things), ("who", 1), ("asked", 1), ("heard", 2 * Acoustics.Bands)],
+	Decides = [.. Enumerable.Repeat( new Part( "muscle", Throat.Levels ), Throat.Muscles ), ("answer", things)],
+	Hidden = [96, 64], Memory = 32
+};
+var ppo = new Ppo( player, seed );
+ppo.Run( n => new Pair( things, seed * 100000 + n ), new PpoSettings { Rate = 0.003f, Patience = 0.95f, BatchSize = 4096, Epochs = 2, Workers = 8, Worlds = 384, Horizon = 50, Exploration = 0.01f, Seconds = seconds, ReportEvery = 5, Rescale = true },
 	p => Console.WriteLine( $"{p.Seconds,4:0} s  {p.Decisions / 1e6:0.0} million decisions: right {p.AverageReward:P0} of the time (guessing would be {1.0 / things:P0})" ) );
 
-var (brain, dice) = (ppo.PolicyForGame(), new Random( seed ));
+var (brain, dice) = (ppo.ForGame(), new Random( seed ));
 Console.WriteLine();
 foreach ( var way in Enum.GetValues<Way>() )
-	Console.WriteLine( $"{way,-9} {Enumerable.Range( 0, 6000 ).Average( n => Talk( new Pair( things, 100000 + n ) { Way = way } ) ):P0} right" );
+	Console.WriteLine( $"{way,-9} {Enumerable.Range( 0, 6000 ).Average( n => new Pair( things, -n - 1 ) { Way = way }.Play( brain, dice )[0] ):P0} right" );
 Listen( Option( "out", "babble" ) );
-
-// One round, from seeing something to saying what it was. Returns 1 if they get it right
-float Talk( Pair pair, Action<byte[]> said = null )
-{
-	var (minds, did) = (new[] { new float[32], new float[32] }, new byte[choices.Length]);
-	while ( true )
-	{
-		for ( var who = 0; who < 2; who++ ) pair.Look( who, brain.InputOf( who ), 0 );
-		brain.ThinkTogether( 2, minds );
-		for ( var who = 0; who < 2; who++ )
-		{
-			Scores.Choose( brain.OutputOf( who ).AsSpan( 0, choices.Sum() ), choices, did, 1f, dice );
-			pair.Act( who, did );
-			if ( who == 0 ) said?.Invoke( did );
-		}
-		pair.Step();
-		if ( pair.Ended( 0 ) ) return pair.Reward( 0 );
-	}
-}
 
 // What it sounds like: three goes at saying each thing, as something to play
 void Listen( string file )
@@ -49,8 +35,9 @@ void Listen( string file )
 	for ( var go = 0; go < things * 3; go++ )
 	{
 		var (throat, muscles) = (new Throat { Size = 0.72f }, "");
-		Talk( new Pair( things, dice.Next() ) { Thing = go / 3 }, did =>
+		new Pair( things, dice.Next() ) { Thing = go / 3 }.Play( brain, dice, watch: ( who, did ) =>
 		{
+			if ( who == 1 ) return;
 			var sound = new float[rate / 5];
 			throat.Move( did );
 			throat.Speak( sound, rate, true );
@@ -69,7 +56,7 @@ void Listen( string file )
 /// <summary>What happens to sounds on the way: nothing, all the tune taken out but just as loud, or silence.</summary>
 enum Way { Normal, Toneless, Silent }
 
-/// <summary>Two players. The first can see something, and the second is asked what it was.</summary>
+/// <summary>One round for two players. The first can see something, and the second is asked what it was.</summary>
 sealed class Pair : IWorld
 {
 	const int Length = 5;
@@ -77,44 +64,46 @@ sealed class Pair : IWorld
 	readonly Random dice;
 	readonly Throat[] throats = [new Throat { Size = 0.72f }, new Throat { Size = 0.72f }];
 	readonly float[][] heard = [new float[2 * Acoustics.Bands], new float[2 * Acoustics.Bands]];
-	int step, answer;
-	float distance;
-	public int Thing;
-	public Way Way;
+	readonly float distance;
+	int step = -1;
+	public int Thing { get; init; }
+	public Way Way { get; init; }
 
-	public Pair( int things, int seed ) { (this.things, dice) = (things, new Random( seed )); Begin(); }
-
-	void Begin()
+	public Pair( int things, int seed )
 	{
-		(Thing, step, distance) = (dice.Next( things ), 0, 100f + 500f * dice.NextSingle());
-		foreach ( var t in throats ) t.Relax();
-		foreach ( var h in heard ) Array.Clear( h );
+		(this.things, dice) = (things, new Random( seed ));
+		(Thing, distance) = (dice.Next( things ), 100f + 500f * dice.NextSingle());
 	}
 
 	public int Places => 2;
-	public bool Playing( int place ) => true;
-	public bool Ended( int place ) => step == Length;
-	public float Reward( int place ) => step == Length && answer == Thing ? 1f : 0f;
-	public void Continue() { if ( step == Length ) Begin(); }
 
-	public void Look( int who, float[] o, int start )
+	public void Step( ReadOnlySpan<Place> places )
 	{
-		var see = o.AsSpan( start, things + 2 + heard[who].Length );
-		see.Clear();
-		if ( who == 0 ) see[Thing] = 1f;
-		(see[things], see[things + 1]) = (who, step == Length - 1 ? 1f : 0f);
-		for ( var i = 0; i < heard[who].Length; i++ ) see[things + 2 + i] = Acoustics.Loudness( heard[who][i] + 0.4f * dice.NextSingle() );
+		if ( ++step > 0 )
+		{
+			for ( var who = 0; who < 2; who++ ) throats[who].Move( places[who].Chose );
+			if ( step == Length )
+			{
+				// They both get it right, or neither does
+				foreach ( var p in places ) (p.Ended, p.Reward) = (true, places[1].Chose[^1] == Thing ? 1f : 0f);
+				return;
+			}
+			Sound();
+		}
+		Span<float> thing = stackalloc float[things];
+		for ( var who = 0; who < 2; who++ )
+		{
+			thing.Clear();
+			if ( who == 0 ) thing[Thing] = 1f;
+			places[who].See( thing );
+			places[who].See( who, step == Length - 1 ? 1f : 0f );
+			foreach ( var loud in heard[who] ) places[who].See( Acoustics.Loudness( loud + 0.4f * dice.NextSingle() ) );
+		}
 	}
 
-	public void Act( int who, ReadOnlySpan<byte> did )
+	/// <summary>What they each hear of what they're both saying.</summary>
+	void Sound()
 	{
-		throats[who].Move( did );
-		answer = did[^1];
-	}
-
-	public void Step()
-	{
-		step++;
 		foreach ( var h in heard ) Array.Clear( h );
 		Span<float> sound = stackalloc float[Acoustics.Bands], unused = stackalloc float[Acoustics.Bands];
 		for ( var who = 0; who < 2; who++ )

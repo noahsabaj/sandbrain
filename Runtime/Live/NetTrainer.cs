@@ -5,22 +5,32 @@ using Float4 = System.Numerics.Vector4;
 namespace Sandbrain;
 
 /// <summary>
-/// Teaches a <see cref="NeuralNet"/> while the game is running. For each example: set the net's
-/// input, call Think, call one of the Learn methods. Then call Step to apply what was learned.
-/// For big offline training runs, use a trainer outside the game instead.
+/// Teaches while the game is running. For each example: set the <see cref="Pupil"/>'s input, have it think, and call <see cref="LearnChoices"/>.
+/// Then call Step, and what's been learned is in <see cref="Net"/>. That's a new network each time, so nobody who's thinking with
+/// an old one is disturbed. For big offline training runs, use a trainer outside the game instead.
 /// </summary>
 public sealed class NetTrainer
 {
 	/// <summary>Some of the network's weights, with everything that's kept about them.</summary>
 	sealed class Part( Float4[] weights )
 	{
-		public readonly Float4[] Weights = weights, Home = weights.AsSpan().ToArray(), Gradient = new Float4[weights.Length], Mean = new Float4[weights.Length], Square = new Float4[weights.Length];
+		public readonly Float4[] Home = weights;
+		public Float4[] Weights = weights;
+		public readonly Float4[] Gradient = new Float4[weights.Length], Mean = new Float4[weights.Length], Square = new Float4[weights.Length];
 	}
 
-	readonly NeuralNet net;
+	/// <summary>Everything it's learned so far.</summary>
+	public NeuralNet Net { get; private set; }
+
+	/// <summary>Whoever's being taught. It always knows the latest.</summary>
+	public Thinker Pupil => Pupils[0];
+
+	/// <summary>How many can be taught at once.</summary>
+	internal const int Together = 4;
+	internal readonly Thinker[] Pupils;
 	readonly Part[] weights, biases;
 
-	/// <summary>How wrong the numbers going into each layer were, and those coming out of the last, for each seat.</summary>
+	/// <summary>How wrong the numbers going into each layer were, and those coming out of the last, for each pupil.</summary>
 	readonly Float4[][][] errors;
 	int samples, steps;
 
@@ -35,62 +45,38 @@ public sealed class NetTrainer
 
 	public NetTrainer( NeuralNet net )
 	{
-		if ( net.Remembers > 0 )
-			throw new ArgumentException( "This can't teach a network with a memory. LifeLearner can" );
-		this.net = net;
+		if ( net.Plan.Steps.Sum( x => x.Length ) != net.Layers.Length || net.Plan.Steps[0].Any( s => s.Then != (s.Number == net.Layers.Length - 1 ? Op.See : Op.Tanh) ) )
+			throw new ArgumentException( "This can only teach a network that's just layers, and nothing else such as a memory" );
+		Net = net;
+		Pupils = Enumerable.Range( 0, Together ).Select( _ => new Thinker( net ) ).ToArray();
 		(weights, biases) = (net.Layers.Select( l => new Part( l.Weights ) ).ToArray(), net.Layers.Select( l => new Part( l.Biases ) ).ToArray());
-		errors = Enumerable.Range( 0, NeuralNet.Seats ).Select( _ => net.At( 0 ).Values.Select( v => new Float4[(v.Length + 3) / 4] ).ToArray() ).ToArray();
+		errors = Pupils.Select( _ => (Float4[][])[new Float4[(net.Plan.Seen.Length + 3) / 4], .. net.Layers.Select( l => new Float4[l.Biases.Length] )] ).ToArray();
 	}
 
 	/// <summary>
-	/// Teach it to choose <paramref name="correct"/> from a group of outputs. Returns how surprised
-	/// it was: 0 if it was already sure, higher the less it expected this.
+	/// Teach it what it should have chosen, such as how fast to walk and where to look. The outputs hold one group of scores for each choice.
+	/// Returns how surprised it was in total: 0 if it was already sure, higher the less it expected this.
 	/// </summary>
-	public float LearnChoice( int start, int count, int correct, float weight = 1f )
+	public float LearnChoices( ReadOnlySpan<int> groups, ReadOnlySpan<byte> correct )
 	{
-		Array.Clear( errors[0][^1] );
-		var surprise = Judge( 0, start, count, correct, weight );
+		var surprise = Judge( 0, groups, correct );
 		Blame( 1 );
 		return surprise;
-	}
-
-	/// <summary>
-	/// Teach it several choices made at the same moment, such as how fast to walk and where to look.
-	/// The outputs hold one group of scores for each. Returns how surprised it was in total.
-	/// </summary>
-	public float LearnChoices( ReadOnlySpan<int> groups, ReadOnlySpan<byte> correct, float weight = 1f )
-	{
-		var surprise = Judge( 0, groups, correct, weight );
-		Blame( 1 );
-		return surprise;
-	}
-
-	/// <summary>Teach it that one output should have been this number.</summary>
-	public float LearnValue( int output, float correct, float weight = 1f )
-	{
-		var difference = net.Output[output] - correct;
-		Array.Clear( errors[0][^1] );
-		errors[0][^1][output / 4][output % 4] = difference * weight;
-		Blame( 1 );
-		return difference * difference;
 	}
 
 	/// <summary>Work out how wrong somebody's answer was, when several have been thinking together. Call <see cref="Blame"/> once they've all been judged.</summary>
-	internal float Judge( int seat, ReadOnlySpan<int> groups, ReadOnlySpan<byte> correct, float weight = 1f )
+	internal float Judge( int who, ReadOnlySpan<int> groups, ReadOnlySpan<byte> correct )
 	{
-		Array.Clear( errors[seat][^1] );
-		var (surprise, start) = (0f, 0);
-		for ( var g = 0; g < groups.Length; start += groups[g++] ) surprise += Judge( seat, start, groups[g], correct[g], weight );
+		var (surprise, output, error) = (0f, Pupils[who].Output, errors[who][^1]);
+		Span<float> chances = stackalloc float[output.Length];
+		Array.Clear( error );
+		for ( int g = 0, start = 0; g < groups.Length; start += groups[g++] )
+		{
+			Scores.ToChances( output.AsSpan( start, groups[g] ), chances );
+			for ( var i = 0; i < groups[g]; i++ ) error[(start + i) / 4][(start + i) % 4] = chances[i] - (i == correct[g] ? 1f : 0f);
+			surprise -= MathF.Log( chances[correct[g]] + 1e-9f );
+		}
 		return surprise;
-	}
-
-	float Judge( int seat, int start, int count, int correct, float weight )
-	{
-		Span<float> chances = stackalloc float[count];
-		Scores.ToChances( net.OutputOf( seat ).AsSpan( start, count ), chances );
-		for ( var i = 0; i < count; i++ )
-			errors[seat][^1][(start + i) / 4][(start + i) % 4] = (chances[i] - (i == correct ? 1f : 0f)) * weight;
-		return -MathF.Log( chances[correct] + 1e-9f );
 	}
 
 	/// <summary>
@@ -98,17 +84,19 @@ public sealed class NetTrainer
 	/// </summary>
 	internal void Blame( int count )
 	{
+		if ( Pupils.AsSpan( 0, count ).ToArray().Any( p => p.ThoughtWith != Net ) ) throw new InvalidOperationException( "It learns from what its own Pupil has just thought, so have that think first" );
 		samples += count;
-		for ( var seat = count; seat < NeuralNet.Seats; seat++ ) Array.Clear( errors[seat][^1] );
-		for ( var l = net.Layers.Length - 1; l >= 0; l-- )
+		for ( var who = count; who < Together; who++ ) Array.Clear( errors[who][^1] );
+		Span<Float4> room = stackalloc Float4[Net.Layers.Max( l => l.From )];
+		for ( var l = Net.Layers.Length - 1; l >= 0; l-- )
 		{
-			var inputs = net.Layers[l].From;
-			ReadOnlySpan<float> x0 = net.At( 0 ).Values[l].AsSpan( 0, inputs ), x1 = net.At( 1 ).Values[l].AsSpan( 0, inputs ), x2 = net.At( 2 ).Values[l].AsSpan( 0, inputs ), x3 = net.At( 3 ).Values[l].AsSpan( 0, inputs );
+			var inputs = Net.Layers[l].From;
+			ReadOnlySpan<float> x0 = Pupils[0].Into( l ), x1 = Pupils[1].Into( l ), x2 = Pupils[2].Into( l ), x3 = Pupils[3].Into( l );
 			ReadOnlySpan<Float4> e0 = errors[0][l + 1], e1 = errors[1][l + 1], e2 = errors[2][l + 1], e3 = errors[3][l + 1];
 			for ( var b = 0; b < e0.Length; b++ ) biases[l].Gradient[b] += e0[b] + e1[b] + e2[b] + e3[b];
 
 			// How wrong each input was, for each of the four, side by side
-			Span<Float4> wrong = stackalloc Float4[inputs];
+			var wrong = room[..inputs];
 			wrong.Clear();
 			for ( var b = 0; b < e0.Length; b += 4 )
 			{
@@ -139,7 +127,7 @@ public sealed class NetTrainer
 			{
 				var x = new Float4( x0[i], x1[i], x2[i], x3[i] );
 				var e = wrong[i] * (Float4.One - x * x);
-				for ( var seat = 0; seat < NeuralNet.Seats; seat++ ) errors[seat][l][i / 4][i % 4] = e[seat];
+				for ( var who = 0; who < Together; who++ ) errors[who][l][i / 4][i % 4] = e[who];
 			}
 		}
 	}
@@ -163,15 +151,18 @@ public sealed class NetTrainer
 		var spread = new Float4( 1f / (1f - MathF.Pow( 0.999f, steps )) );
 		foreach ( var part in weights.Concat( biases ) )
 		{
-			var (now, home, gradient, mean, square) = (part.Weights, part.Home, part.Gradient, part.Mean, part.Square);
+			var (was, now, home, gradient, mean, square) = (part.Weights, new Float4[part.Home.Length], part.Home, part.Gradient, part.Mean, part.Square);
 			for ( var i = 0; i < now.Length && scale > 0f; i++ )
 			{
 				var g = gradient[i] * scale;
 				mean[i] = mean[i] * 0.9f + g * 0.1f;
 				square[i] = square[i] * 0.999f + g * g * 0.001f;
-				now[i] -= rate * mean[i] / (Float4.SquareRoot( square[i] * spread ) + new Float4( 1e-6f )) + (now[i] - home[i]) * (HomePull * Rate);
+				now[i] = was[i] - (rate * mean[i] / (Float4.SquareRoot( square[i] * spread ) + new Float4( 1e-6f )) + (was[i] - home[i]) * (HomePull * Rate));
 			}
+			if ( scale > 0f ) part.Weights = now;
 			Array.Clear( gradient );
 		}
+		Net = Net.With( Net.Layers.Select( ( l, i ) => new NeuralNet.Layer( l.From, l.To, weights[i].Weights, biases[i].Weights ) ).ToArray() );
+		foreach ( var p in Pupils ) p.Net = Net;
 	}
 }

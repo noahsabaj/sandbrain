@@ -79,12 +79,10 @@ sealed partial class Copy
 					continue;
 				}
 
-				// The game may have an older s&brain of its own, in files with other names. Everyone gets the same one, and any players the
-				// game has trained stay
+				// The game may have an older s&brain of its own, in files with other names. Everyone gets the same one
 				var code = File.ReadAllText( file );
-				var ours = IsSandbrain().IsMatch( code );
-				if ( ours && !code.Contains( ": SavedBrain" ) ) { wanted.Remove( target ); continue; }
-				if ( !ours ) Read( code, file );
+				if ( IsSandbrain().IsMatch( code ) ) { wanted.Remove( target ); continue; }
+				Read( code, file );
 				File.WriteAllText( target, ReadsKey().Replace( ReadsButton().Replace( code, "global::Sandbrain.Keys.$1" ), "global::Sandbrain.Keys.Keyboard$1" ) );
 			}
 

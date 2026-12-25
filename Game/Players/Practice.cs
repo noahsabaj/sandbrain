@@ -36,9 +36,6 @@ public static class Practice
 
 	static bool Running => settings is not null || (Application.IsHeadless && Begin());
 
-	/// <summary>Whether this player is learning.</summary>
-	internal static bool Teaches( LearnedPlayer player ) => Running && settings.Playtest == player.IsTester;
-
 	static readonly string me = Guid.NewGuid().ToString( "N" )[..8];
 	static readonly List<Scene> copies = new();
 	static readonly Dictionary<string, Class> classes = new();
@@ -87,26 +84,27 @@ public static class Practice
 	internal sealed class Class
 	{
 		public Kind Kind;
-		public float Curiosity;
 		public int Version, Sent;
 		public NeuralNet Net;
-		public Foresight Ahead;
 		public readonly List<Fragment> Finished = new();
 		public readonly Stack<Fragment> Spare = new();
 		public readonly List<(string Name, float Value)> Said = new();
 	}
 
-	internal static Record Join( LearnedPlayer player, int inputs, int wonders )
+	internal static Record Join( LearnedPlayer player, Parts sees, Parts decides )
 	{
 		if ( !classes.TryGetValue( player.BrainName, out var c ) )
 		{
-			var kind = new Kind { Name = player.BrainName, Inputs = inputs, Wonders = wonders, Choices = player.Choices, Hidden = player.Hidden, Habits = player.Habits, Memory = player.Memory, Notes = player.Notes, Patience = player.Patience, LooksAhead = player.LooksAhead };
-			classes[player.BrainName] = c = new Class { Kind = kind, Curiosity = player.Curiosity };
+			var kind = new Kind { Name = player.BrainName, Rules = player.Rules, Sees = sees, Decides = decides, Hidden = player.Hidden, Habits = player.Habits, Memory = player.Memory, Notes = player.Notes, Plan = player.Thinks( sees.Total, decides.Total ), Patience = player.Patience };
+			classes[player.BrainName] = c = new Class { Kind = kind };
 			using var p = new Parcel();
+			var version = SandbrainVersion.Current;
+			p.Pass( ref version );
 			kind.Pass( p );
 			FileSystem.Data.WriteAllBytes( $"{Folder}/player_{kind.Name}_{me}.bin", p.Seal() );
 			FindNets();
 		}
+		if ( Parts.Difference( c.Kind.Sees, sees ) is { } difference ) throw new Exception( $"Two {player.BrainName}s don't see the same things: {difference}. Give them different BrainNames, or have them see the same" );
 		return new Record( c );
 	}
 
@@ -224,12 +222,7 @@ public static class Practice
 			if ( lesson.Version == c.Version )
 				continue;
 			(c.Version, Progress) = (lesson.Version, lesson.Progress);
-			c.Net ??= new NeuralNet( lesson.Sizes, null, c.Kind.Memory, c.Kind.Notes );
-			c.Net.SetParameters( lesson.Weights );
-
-			// Only those who like surprises need to know what to expect while they're practising
-			if ( lesson.AheadSizes.Length > 0 && c.Curiosity > 0f )
-				c.Ahead = new Foresight( new NeuralNet( lesson.AheadSizes, lesson.AheadWeights ), c.Kind.Inputs, c.Kind.Choices.Sum(), lesson.Spread );
+			c.Net = lesson.Net;
 		}
 	}
 }
@@ -237,10 +230,9 @@ public static class Practice
 /// <summary>Everything one player does in practice.</summary>
 internal sealed class Record( Practice.Class c )
 {
-	readonly float[] remembers = new float[c.Kind.Remembers];
+	Thinker mind;
 	Fragment now;
 	float reward;
-	float[] expected;
 	bool open, forgot;
 
 	public void Reward( float amount ) => reward += amount;
@@ -249,7 +241,7 @@ internal sealed class Record( Practice.Class c )
 	/// <summary>Lose everything they were remembering. The trainer has to know, or it would learn from what they no longer had on their mind.</summary>
 	public void Forget()
 	{
-		Array.Clear( remembers );
+		mind = null;
 		if ( open ) forgot = true;
 		else if ( now is { Steps: > 0 } ) now.Forgot[now.Steps - 1] = 1;
 		else if ( now is not null ) Array.Clear( now.Remembered );
@@ -259,7 +251,7 @@ internal sealed class Record( Practice.Class c )
 	{
 		if ( open ) Close( true );
 		Forget();
-		(reward, expected) = (0f, null);
+		reward = 0f;
 	}
 
 	/// <summary>The last decision is over, and this is how it went.</summary>
@@ -270,22 +262,18 @@ internal sealed class Record( Practice.Class c )
 		(reward, open, forgot) = (0f, false, false);
 	}
 
-	/// <summary>Finish with the last decision and get ready for another. Returns what to think with, or null if there's nothing yet and it's been chosen by chance.</summary>
-	public (NeuralNet Net, float[] Memory) Begin( Senses senses, byte[] chosen )
+	/// <summary>Finish with the last decision and get ready for another. Returns who's to think about it, or null if there's nothing to think with yet and it's been chosen by chance.</summary>
+	public Thinker Begin( Senses senses, byte[] chosen )
 	{
-		if ( senses.Count != c.Kind.Inputs )
-			throw new Exception( $"{c.Kind.Name} saw {senses.Count} numbers this time and {c.Kind.Inputs} at first. It has to be the same every time." );
-
 		// Nothing to go on until the trainer sends the first network
 		if ( c.Net is null )
 		{
-			var likely = (c.Kind.Habits ?? Enumerable.Repeat( 1f, c.Kind.Choices.Sum() )).Select( x => MathF.Log( MathF.Max( x, 1e-4f ) ) ).ToArray();
-			Scores.Choose( likely, c.Kind.Choices, chosen, 1f, Game.Random );
+			var likely = (c.Kind.Habits ?? Enumerable.Repeat( 1f, c.Kind.Decides.Total )).Select( x => MathF.Log( MathF.Max( x, 1e-4f ) ) ).ToArray();
+			Scores.Choose( likely, c.Kind.Decides.Lengths, chosen, 1f, Game.Random );
 			reward = 0f;
-			return default;
+			return null;
 		}
 
-		if ( expected is not null && open ) reward += c.Curiosity * c.Ahead.Surprise( expected, senses.All );
 		if ( open )
 			Close( false );
 		if ( now is not null && (now.Steps >= Fragment.Longest || (now.Version != c.Version && now.Steps >= Fragment.Longest / 2)) )
@@ -294,26 +282,24 @@ internal sealed class Record( Practice.Class c )
 			c.Finished.Add( now );
 			now = null;
 		}
+		if ( mind is null ) mind = new Thinker( c.Net );
+		else mind.Net = c.Net;
 		if ( now is null )
 		{
 			now = c.Spare.TryPop( out var spare ) ? spare : new Fragment( c.Kind );
 			now.Clear();
 			now.Version = c.Version;
-			remembers.CopyTo( now.Remembered, 0 );
+			mind.Remembered.CopyTo( now.Remembered, 0 );
 		}
-		return (c.Net, remembers);
+		return mind;
 	}
 
-	/// <summary>Choose, and keep a record of it.</summary>
-	/// <param name="scores">What the network made of it.</param>
-	/// <param name="mind">What was on their mind.</param>
-	public void Decide( Senses senses, Senses truths, byte[] chosen, float[] scores, ReadOnlySpan<float> mind )
+	/// <summary>Choose, now that they've thought, and keep a record of it.</summary>
+	public void Decide( Senses senses, byte[] chosen )
 	{
 		now.See( senses.All );
-		now.LogChances[now.Steps] = Scores.Choose( scores, c.Kind.Choices, chosen, 1f, Game.Random );
+		now.LogChances[now.Steps] = Scores.Choose( mind.Output, c.Kind.Decides.Lengths, chosen, 1f, Game.Random );
 		chosen.CopyTo( now.Choices, now.Steps * chosen.Length );
-		truths.All.CopyTo( now.Wondered.AsSpan( now.Steps * c.Kind.Wonders ) );
-		if ( c.Ahead is not null ) expected = c.Ahead.Next( mind, c.Kind.Choices, chosen ).ToArray();
 
 		// Whatever happened between rounds wasn't their doing
 		(reward, open) = (0f, true);

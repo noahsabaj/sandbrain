@@ -18,7 +18,7 @@ internal sealed class TesterSettings
 	public string[] Types { get; set; } = [];
 	public string[] Readers { get; set; } = [];
 
-	/// <summary>guided, learned, curious or random.</summary>
+	/// <summary>guided or random.</summary>
 	public string Mode { get; set; } = "guided";
 }
 

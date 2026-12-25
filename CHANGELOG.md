@@ -3,6 +3,49 @@
 s&brain follows [semantic versioning](https://semver.org). It's still 0.x, so a new minor version (0.**3**.0) can
 change how things are used, and a patch (0.3.**1**) never does. After updating, run `install.sh` on your game again.
 
+## 0.5.0 (not released yet)
+
+What a network knows and somebody who's thinking with it are now two things, a game to practise in is one method, and networks know what
+they were taught. Players trained with 0.4.0 have to be converted once. A few names have changed: see the end.
+
+### Added
+- **A network is one file that says everything about itself:** its version, an id worked out from the network, what it sees and decides, how it was
+  taught, and how good it is. A damaged one is found out, and one that was taught something else is refused with what's different. s&box puts
+  them in a published game by itself. `NeuralNet.Load( bytes )` takes one from anywhere. The layout is safetensors.
+- **Names for what's seen and decided:** `Choices => [("walk", 5), ("jump", 2)]` and `see.Add( "coin", … )`. They're optional.
+- **`Plan`:** other ways to think, described step by step. Layers that add to what's there, loops, normalising, softmax and other memories all work, in the game and in
+  practice, from the one description. Every step knows how to be worked back through, so there are no gradients to write.
+- **`Rules`:** the version of your game's rules, for when they've changed so much that everybody has to be trained again.
+- **Learning on the graphics card:** `Graphics = true` in `PpoSettings`, on a Mac or a PC. It's for large networks, and any `Plan` works.
+- `install.sh` takes the names of the parts you want, and can put the trainer in your game as well.
+- Practice's program says what a network's file says: give it the file instead of the game.
+
+### Changed
+- **Anybody can share a `NeuralNet`,** on any number of threads. It never changes. Each character has a `Thinker` with their own `Input`, `Output` and
+  memory, and a new one has a clear head. Learning gives you a new network, and whoever's thinking with the old one isn't disturbed.
+- **Practising in bare rules is one method.** `IWorld.Step` is told what everybody chose, and says how it went and what they see now. Worlds are
+  built anew for every round, so nothing can be left over from the last one.
+- **Learning is much quicker on PCs with many cores.** With 26 threads on a busy i7-14700F it makes 4 to 5 times as many decisions a second. On a Mac it's about
+  1.4 times as many. It uses all of the computer's cores unless you say otherwise.
+- Practice leaves networks in `Code/Sandbrain/Brains` as `.safetensors`, and the one before as a hidden file, which isn't published with the game.
+
+### Removed
+- Playtests with `mode=learned` and `mode=curious`, which never found more than the usual tester.
+- `KeepsLearning` and `LifeLearner`, because no game used them.
+- Looking ahead: `LooksAhead`, `Wonder`, `Guess`, `Imagine`, `Surprise` and `Curiosity`. Players who did it were no better for it, and those who
+  guessed at what they couldn't see were worse. A memory learns what to keep from what it's good for.
+- `Nearby`. No game used it, and `Look` can add the same few numbers.
+
+### Moving to it
+- Run `install.sh` on your game. Then in each `LearnedPlayer`, `int[] Choices` becomes `Parts Choices`. `[5, 2]` still works.
+- `net.Input`, `net.Think( memory )` and `net.OnItsMind` are on a `Thinker`: `var who = new Thinker( net )`. `Copy()` is gone, because nobody needs one.
+- `NeuralNet.Save()` gives a file's bytes, and takes a `Label`.
+- `net.Sizes`, `Memory` and `Notes` are gone. There's `net.Sees.Total`, `net.Decides.Total` and `net.Remembers`.
+- `NetTrainer.Net` is a new network each time something's learned. Set your `Thinker`'s `Net` to it.
+- `NetTrainer` learns from what its own `Pupil` has just thought, so that's who to show each example to. It says so if you forget.
+- `new Ppo( new Kind { Sees = …, Decides = …, Hidden = … }, seed )`, `ppo.Run( n => new MyWorld( n ), … )` and `ppo.ForGame()`.
+- `ppo.Keep()` and `ppo.Resume( bytes )` put training away and carry on from it.
+
 ## 0.4.0 (23 December 2026)
 
 ### Added

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace Sandbrain;
 
@@ -13,37 +14,16 @@ public static class Acoustics
 	const float Lowest = 80f, Highest = 7000f;
 
 	/// <summary>The pitch at the bottom of each band, in Hz, and at the top of the last. They're evenly spaced to the ear.</summary>
-	public static readonly float[] Edges = MakeEdges();
+	public static readonly float[] Edges = Enumerable.Range( 0, Bands + 1 ).Select( i => 700f * (MathF.Exp( float.Lerp( MathF.Log( 1f + Lowest / 700f ), MathF.Log( 1f + Highest / 700f ), i / (float)Bands ) ) - 1f) ).ToArray();
 
 	/// <summary>The pitch in the middle of each band.</summary>
-	public static readonly float[] Middles = MakeMiddles();
-
-	static float[] MakeMiddles()
-	{
-		var all = new float[Bands];
-		for ( var b = 0; b < Bands; b++ ) all[b] = (Edges[b] + Edges[b + 1]) * 0.5f;
-		return all;
-	}
-
-	static float[] MakeEdges()
-	{
-		static float ToEar( float hz ) => MathF.Log( 1f + hz / 700f );
-		var edges = new float[Bands + 1];
-		for ( var i = 0; i <= Bands; i++ )
-			edges[i] = 700f * (MathF.Exp( ToEar( Lowest ) + (ToEar( Highest ) - ToEar( Lowest )) * i / Bands ) - 1f);
-		return edges;
-	}
+	public static readonly float[] Middles = Edges.Zip( Edges[1..], ( low, high ) => (low + high) * 0.5f ).ToArray();
 
 	// How much air and walls take from each band, and how much the head and the backs of the ears get in the way
 	static readonly float[] air = Each( h => 0.00005f + 0.0008f * h * h ), wall = Each( h => (0.5f + 2.2f * h) * MathF.Log( 10f ) ), behind = Each( h => 0.5f * h ), beside = Each( h => 0.25f + 0.7f * h );
 
 	/// <summary>Something for each band, from how high it is: 0 to 1.</summary>
-	static float[] Each( Func<float, float> work )
-	{
-		var all = new float[Bands];
-		for ( var b = 0; b < Bands; b++ ) all[b] = work( (b + 0.5f) / Bands );
-		return all;
-	}
+	static float[] Each( Func<float, float> work ) => Enumerable.Range( 0, Bands ).Select( b => work( (b + 0.5f) / Bands ) ).ToArray();
 
 	/// <summary>
 	/// A sound that isn't a voice: a thump, a creak, a clatter.
@@ -111,13 +91,7 @@ public sealed class Throat
 	readonly float[] now = new float[Muscles], aim = new float[Muscles];
 
 	/// <summary>How much weaker each overtone is than the one before.</summary>
-	static readonly float[] fading = MakeFading();
-	static float[] MakeFading()
-	{
-		var all = new float[41];
-		for ( var n = 1; n <= 40; n++ ) all[n] = MathF.Pow( n, -1.4f );
-		return all;
-	}
+	static readonly float[] fading = Enumerable.Range( 0, 41 ).Select( n => MathF.Pow( n, -1.4f ) ).ToArray();
 
 	/// <summary>Where each muscle is, from 0 to 1.</summary>
 	public ReadOnlySpan<float> Position => now;

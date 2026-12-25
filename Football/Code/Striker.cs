@@ -17,7 +17,7 @@ public sealed class Striker : LearnedPlayer
 	float sinceKick, lastGap;
 
 	// Stand still or run in one of eight directions, and kick or don't
-	public override int[] Choices => [9, 2];
+	public override Parts Choices => [("run", 9), ("kick", 2)];
 
 	/// <summary>Both teams see the pitch as if they were attacking the far end, so they can share a brain.</summary>
 	Vector3 Turned( Vector3 v ) => v * new Vector3( Attacks, Attacks, 1f );
@@ -25,19 +25,19 @@ public sealed class Striker : LearnedPlayer
 	protected override void Look( Senses see )
 	{
 		var ball = Pitch.Ball;
-		see.Add( Turned( WorldPosition - Pitch.WorldPosition ) );
-		see.Add( Turned( Body.Velocity ) );
-		see.Add( Turned( ball.WorldPosition - WorldPosition ) );
-		see.Add( Turned( ball.WorldPosition - Pitch.WorldPosition ) );
-		see.Add( Turned( ball.Velocity ) );
-		see.Add( sinceKick > 0.5f );
+		see.Add( "me", Turned( WorldPosition - Pitch.WorldPosition ) );
+		see.Add( "me", Turned( Body.Velocity ) );
+		see.Add( "ball", Turned( ball.WorldPosition - WorldPosition ) );
+		see.Add( "ball", Turned( ball.WorldPosition - Pitch.WorldPosition ) );
+		see.Add( "ball", Turned( ball.Velocity ) );
+		see.Add( "ready to kick", sinceKick > 0.5f );
 		foreach ( var ours in new[] { true, false } )
 		{
 			foreach ( var other in Pitch.Strikers )
 			{
 				if ( other == this || (other.Attacks == Attacks) != ours ) continue;
-				see.Add( Turned( other.WorldPosition - WorldPosition ) );
-				see.Add( Turned( other.Body.Velocity ) );
+				see.Add( ours ? "team" : "opponents", Turned( other.WorldPosition - WorldPosition ) );
+				see.Add( ours ? "team" : "opponents", Turned( other.Body.Velocity ) );
 			}
 		}
 	}

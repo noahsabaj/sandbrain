@@ -80,13 +80,11 @@ public sealed class Faulty : Component
 	{
 		var go = new GameObject( GameObject, true, name );
 		go.WorldPosition = new Vector3( x1 + x2, y1 + y2, z1 + z2 ) * 0.5f;
-		var look = go.AddComponent<ModelRenderer>();
-		look.Model = Model.Load( "models/dev/box.vmdl" );
-		go.WorldScale = new Vector3( x2 - x1, y2 - y1, z2 - z1 ) / look.Model.Bounds.Size;
-		var collider = go.AddComponent<BoxCollider>();
-		collider.Scale = look.Model.Bounds.Size;
-		collider.Center = look.Model.Bounds.Center;
-		collider.Static = true;
+		var box = Model.Load( "models/dev/box.vmdl" );
+		go.WorldScale = new Vector3( x2 - x1, y2 - y1, z2 - z1 ) / box.Bounds.Size;
+		go.AddComponent<ModelRenderer>().Model = box;
+		var solid = go.AddComponent<BoxCollider>();
+		(solid.Scale, solid.Center, solid.Static) = (box.Bounds.Size, box.Bounds.Center, true);
 		return go;
 	}
 

@@ -252,11 +252,8 @@ public sealed class Surroundings : GameObjectSystem<Surroundings>
 	/// <param name="self">Something to look straight through, if it can move.</param>
 	/// <param name="far">How far it is in each of them, or a very long way if there's nothing within range.</param>
 	/// <param name="whose">What was there: a number to give to <see cref="ThingAt"/> before the next look, or -1.</param>
-	public void LookAround( Vector3 from, ReadOnlySpan<Vector3> ways, float range, GameObject self, Span<float> far, Span<int> whose )
-		=> LookAround( from, ways, range, [], self, far, whose );
-
 	/// <param name="ranges">How far to look in each direction, if it isn't the same in all of them. None can be more than the range.</param>
-	void LookAround( Vector3 from, ReadOnlySpan<Vector3> ways, float range, ReadOnlySpan<float> ranges, GameObject self, Span<float> far, Span<int> whose )
+	public void LookAround( Vector3 from, ReadOnlySpan<Vector3> ways, float range, GameObject self, Span<float> far, Span<int> whose, ReadOnlySpan<float> ranges = default )
 	{
 		Want();
 		far.Fill( float.MaxValue );
@@ -384,37 +381,12 @@ public sealed class Surroundings : GameObjectSystem<Surroundings>
 		return color.Color;
 	}
 
-	/// <summary>How far it is to the first thing in one direction, or a very long way if there's nothing within range.</summary>
-	/// <param name="what">What it was.</param>
-	public float Look( Vector3 from, Vector3 way, float range, GameObject self, out GameObject what )
-	{
-		Span<float> far = stackalloc float[1];
-		Span<int> whose = stackalloc int[1];
-		LookAround( from, [way], range, self, far, whose );
-		what = ThingAt( whose[0] );
-		return far[0];
-	}
-
 	/// <summary>Whether there's nothing between two places, apart from whoever's at each end.</summary>
 	public bool Clear( Vector3 from, Vector3 to, GameObject self = null, GameObject other = null )
 	{
-		var distance = from.Distance( to );
-		if ( distance < 1f ) return true;
-		Span<float> far = stackalloc float[1];
-		Span<int> whose = stackalloc int[1];
-		LookAround( from, [(to - from) / distance], distance, self, far, whose );
-		return IsClear( from, to, distance, far[0], whose[0], self, other );
-	}
-
-	/// <summary>What to make of what was found on the way to something.</summary>
-	bool IsClear( Vector3 from, Vector3 to, float distance, float far, int whose, GameObject self, GameObject other )
-	{
-		if ( far >= distance || AreOne( ThingAt( whose ), other ) ) return true;
-		if ( whose < 0 || distance - far > shape.Size * 3f ) return false;
-
-		// Cubes aren't good enough to tell whether something's lying on the floor or under it
-		var hit = Scene.Trace.Ray( from, to ).IgnoreGameObjectHierarchy( self ).Run();
-		return !hit.Hit || AreOne( hit.GameObject, other );
+		Span<bool> clear = stackalloc bool[1];
+		Clear( from, [to], [other], self, clear );
+		return clear[0];
 	}
 
 	static bool AreOne( GameObject what, GameObject other ) => other.IsValid() && what.IsValid() && (what == other || what.IsAncestor( other ) || other.IsAncestor( what ));
@@ -432,9 +404,17 @@ public sealed class Surroundings : GameObjectSystem<Surroundings>
 			(many.Ways[i], many.Ranges[i]) = ((to[i] - from) / distance, distance);
 			most = MathF.Max( most, distance );
 		}
-		LookAround( from, many.Ways.AsSpan( 0, n ), most, many.Ranges.AsSpan( 0, n ), self, many.Far.AsSpan( 0, n ), many.Whose.AsSpan( 0, n ) );
+		LookAround( from, many.Ways.AsSpan( 0, n ), most, self, many.Far.AsSpan( 0, n ), many.Whose.AsSpan( 0, n ), many.Ranges.AsSpan( 0, n ) );
 		for ( var i = 0; i < n; i++ )
-			clear[i] = many.Ranges[i] < 1f || IsClear( from, to[i], many.Ranges[i], many.Far[i], many.Whose[i], self, others[i] );
+		{
+			var (distance, far, whose) = (many.Ranges[i], many.Far[i], many.Whose[i]);
+			clear[i] = distance < 1f || far >= distance || AreOne( ThingAt( whose ), others[i] );
+			if ( clear[i] || whose < 0 || distance - far > shape.Size * 3f ) continue;
+
+			// Cubes aren't good enough to tell whether something's lying on the floor or under it
+			var hit = Scene.Trace.Ray( from, to[i] ).IgnoreGameObjectHierarchy( self ).Run();
+			clear[i] = !hit.Hit || AreOne( hit.GameObject, others[i] );
+		}
 	}
 	(Vector3[] Ways, float[] Ranges, float[] Far, int[] Whose) many = ([], [], [], []);
 
@@ -538,10 +518,6 @@ public sealed class Surroundings : GameObjectSystem<Surroundings>
 		public Vector3 Middle;
 		public float Height;
 		public bool Still, Measured;
-
-		/// <summary>How it's moving, from where it was the last time anybody looked.</summary>
-		public Vector3 Moving, Was;
-		public double When = -1;
 	}
 
 	sealed class Marks
@@ -583,10 +559,6 @@ public sealed class Surroundings : GameObjectSystem<Surroundings>
 			if ( !x.Still || !x.Measured )
 			{
 				var bounds = x.Thing.GetBounds();
-				var (at, gone) = (x.Thing.WorldPosition, (float)(Now - x.When));
-				// Nothing goes as fast as something that's just been put somewhere else
-				x.Moving = x.When < 0 || (at - x.Was) / gone is not { Length: < 5000f } moving ? default : moving;
-				(x.Was, x.When) = (at, Now);
 				(x.Middle, x.Height, x.Measured) = (bounds.Size.Length < 1f ? x.Thing.WorldPosition + Vector3.Up * 36f : bounds.Center, bounds.Size.z, true);
 			}
 			m.Here.Add( x );

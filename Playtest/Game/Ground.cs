@@ -21,9 +21,8 @@ internal sealed class Ground
 		public Vector3 Position;
 		public readonly List<Way> Ways = new();
 
-		/// <summary>Plays that have been here, times they set out for here and gave up, and times they arrived.</summary>
-		public int Visits, Tries, Arrivals;
-		public float Seconds;
+		/// <summary>Plays that have been here, and times they set out for here and gave up.</summary>
+		public int Visits, Tries;
 
 		/// <summary>Things that happened here, and the button that seemed to do it.</summary>
 		public readonly Dictionary<string, string> Leads = new();

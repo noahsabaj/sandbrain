@@ -11,12 +11,13 @@ public abstract class LiveLearner
 {
 	private protected readonly NetTrainer trainer;
 	private protected readonly Random random;
-	readonly int[] groups, slots = new int[NeuralNet.Seats];
+	readonly int[] groups, slots = new int[NetTrainer.Together];
 	readonly float[] inputs;
 	readonly byte[] choices;
 	readonly int wide, capacity;
 
-	public NeuralNet Net { get; }
+	/// <summary>Everything it's learned so far. It's a new one each time it practises.</summary>
+	public NeuralNet Net => trainer.Net;
 
 	/// <summary>Every example it has ever been given, and how many it still remembers.</summary>
 	public int Seen { get; private set; }
@@ -30,7 +31,7 @@ public abstract class LiveLearner
 
 	private protected LiveLearner( NeuralNet net, int[] groups, int capacity, int seed )
 	{
-		(Net, this.groups, this.capacity, wide) = (net, groups, capacity, net.Sizes[0]);
+		(this.groups, this.capacity, wide) = (groups, capacity, net.Plan.Seen.Length);
 		(inputs, choices) = (new float[capacity * wide], new byte[capacity * groups.Length]);
 		(random, trainer) = (new Random( seed ), new NetTrainer( net ));
 	}
@@ -51,15 +52,15 @@ public abstract class LiveLearner
 		{
 			for ( int n = 0, some; n < batchSize; n += some )
 			{
-				some = Math.Min( NeuralNet.Seats, batchSize - n );
-				for ( var seat = 0; seat < some; seat++ )
+				some = Math.Min( NetTrainer.Together, batchSize - n );
+				for ( var who = 0; who < some; who++ )
 				{
 					var age = (int)(MathF.Pow( random.NextSingle(), 1f + Recency ) * Count);
-					slots[seat] = (Seen - 1 - Math.Min( age, Count - 1 )) % capacity;
-					inputs.AsSpan( slots[seat] * wide, wide ).CopyTo( Net.InputOf( seat ) );
+					slots[who] = (Seen - 1 - Math.Min( age, Count - 1 )) % capacity;
+					inputs.AsSpan( slots[who] * wide, wide ).CopyTo( trainer.Pupils[who].Input );
 				}
-				Net.ThinkTogether( some );
-				for ( var seat = 0; seat < some; seat++ ) surprise += trainer.Judge( seat, groups, choices.AsSpan( slots[seat] * groups.Length, groups.Length ) );
+				Thinker.ThinkTogether( trainer.Pupils.AsSpan( 0, some ) );
+				for ( var who = 0; who < some; who++ ) surprise += trainer.Judge( who, groups, choices.AsSpan( slots[who] * groups.Length, groups.Length ) );
 				trainer.Blame( some );
 			}
 			trainer.Step();
@@ -75,15 +76,15 @@ public abstract class LiveLearner
 public sealed class LiveClassifier : LiveLearner
 {
 	/// <param name="net">Best trained beforehand. Its outputs are one score per choice.</param>
-	public LiveClassifier( NeuralNet net, int capacity = 512, int seed = 1 ) : base( net, [net.Sizes[^1]], capacity, seed ) => Recency = 1f;
+	public LiveClassifier( NeuralNet net, int capacity = 512, int seed = 1 ) : base( net, [net.Plan.Out.Length], capacity, seed ) => Recency = 1f;
 
 	public void Remember( float[] input, int answer ) => Keep( input, [checked( (byte)answer )] );
 
 	/// <summary>The chance of each choice, written to <paramref name="chances"/>.</summary>
 	public void Predict( float[] input, float[] chances )
 	{
-		Array.Copy( input, Net.Input, Net.Sizes[0] );
-		Scores.ToChances( Net.Think().AsSpan( 0, Net.Sizes[^1] ), chances.AsSpan( 0, Net.Sizes[^1] ) );
+		Array.Copy( input, trainer.Pupil.Input, Net.Plan.Seen.Length );
+		Scores.ToChances( trainer.Pupil.Think().AsSpan( 0, Net.Plan.Out.Length ), chances.AsSpan( 0, Net.Plan.Out.Length ) );
 	}
 }
 
@@ -102,10 +103,10 @@ public sealed class LiveImitator : LiveLearner
 	/// <summary>How surprised it has been lately by what they do. Falls as it gets to know them.</summary>
 	public float Surprise { get; private set; } = float.NaN;
 
-	/// <param name="inputCount">How many numbers describe a situation.</param>
-	/// <param name="groups">How many options there are for each choice made at the same moment.</param>
-	public LiveImitator( int inputCount, int[] groups, int hidden = 32, int capacity = 4096, int seed = 1 )
-		: base( new NeuralNet( [inputCount, hidden, hidden, groups.Sum()], seed ), groups, capacity, seed ) => this.groups = groups;
+	/// <param name="sees">What describes a situation.</param>
+	/// <param name="decides">The choices they make at each moment.</param>
+	public LiveImitator( Parts sees, Parts decides, int hidden = 32, int capacity = 4096, int seed = 1 )
+		: base( new NeuralNet( [sees.Total, hidden, hidden, decides.Total], seed ).Taught( sees, decides ), decides.Lengths, capacity, seed ) => groups = decides.Lengths;
 
 	public void Watch( ReadOnlySpan<float> situation, ReadOnlySpan<byte> chosen ) => Keep( situation, chosen );
 
@@ -122,7 +123,7 @@ public sealed class LiveImitator : LiveLearner
 	/// <summary>Choose as they would. Temperature 1 is how varied they are, and lower is more predictable.</summary>
 	public void Imitate( ReadOnlySpan<float> situation, Span<byte> chosen, float temperature = 1f )
 	{
-		situation[..Net.Sizes[0]].CopyTo( Net.Input );
-		Scores.Choose( Net.Think(), groups, chosen, temperature, random );
+		situation[..Net.Plan.Seen.Length].CopyTo( trainer.Pupil.Input );
+		Scores.Choose( trainer.Pupil.Think(), groups, chosen, temperature, random );
 	}
 }

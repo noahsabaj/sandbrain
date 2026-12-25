@@ -26,8 +26,7 @@ var options = new Options( args, """
 	  report=        where to put the report
 	  frame=0.02     seconds of game time in each frame
 	  engine=        the folder s&box is in, if it can't be found
-	  mode=guided    or learned, to have it learn what gets results as it plays; curious, to have it
-	                 look for surprises as well; or random
+	  mode=guided    or random, to press things without any sense
 	""" );
 return options.Try( () =>
 {
@@ -60,7 +59,6 @@ return options.Try( () =>
 		var since = DateTime.UtcNow;
 		games.Start( options.Count, new PracticeSettings { Scene = scene, Copies = 1, Frame = options.Number( "frame", 0.02f ), Playtest = true } );
 
-		var school = mode is "learned" or "curious" ? new School( games.Post, options ) : null;
 		var clock = Stopwatch.StartNew();
 		double? began = null;
 		var nextWord = 0.0;
@@ -69,7 +67,7 @@ return options.Try( () =>
 		// In a big level the first play can take longer than that, and there's nothing to say without one
 		while ( !options.Stopping && (began is null || clock.Elapsed.TotalMinutes - began < (report.Plays > 0 ? minutes : minutes + 5)) )
 		{
-			var found = school?.Attend( clock.Elapsed.TotalMinutes, minutes ) == true | report.Collect( games.Post );
+			var found = report.Collect( games.Post );
 			if ( report.Started ) began ??= clock.Elapsed.TotalMinutes;
 			try { games.Check( began is not null || (games.PlayingFor < 180 && clock.Elapsed.TotalMinutes < 10), "The game never got going" ); }
 			catch ( Exception e ) when ( report.Plays > 0 || oneOfMany )
@@ -83,7 +81,6 @@ return options.Try( () =>
 			{
 				nextWord = clock.Elapsed.TotalSeconds + 30;
 				Console.WriteLine( $"{clock.Elapsed.TotalMinutes,5:0.0} min  {report.Progress}" );
-				if ( options["details", ""] == "true" ) school?.Report( clock.Elapsed.TotalSeconds );
 			}
 			if ( !found ) Thread.Sleep( 10 );
 		}

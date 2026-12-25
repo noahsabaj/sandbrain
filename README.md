@@ -31,9 +31,8 @@ It notices what happens by watching your components' public properties, so a `St
 code can read is one it can report on.
 
 The tester finds its own way about and does what prompts like "Hold E" say, and that's enough to see most of a
-game. It doesn't use a network unless you ask: with `mode=curious` it learns as it plays, and goes looking for
-whatever surprises it. That's more interesting than useful so far. In six side-by-side runs of up to ten minutes,
-it found no more than the usual tester did.
+game. It doesn't use a network. One that learned as it played, and went looking for whatever surprised it, found no more in six
+side-by-side runs of up to ten minutes.
 
 [`Playtest/Faulty`](Playtest/Faulty) is a small game with seven things wrong with it on purpose, and one that
 was a mistake until the playtester found it. Open it in the s&box editor once so that it's compiled, then see
@@ -62,13 +61,13 @@ Describe them with one component. What can they see, what can they do, and what'
 
     public sealed class Runner : LearnedPlayer
     {
-        public override int[] Choices => [5, 2];          // one of five directions, and whether to jump
+        public override Parts Choices => [("walk", 5), ("jump", 2)];    // one of five directions, and whether to jump
 
         protected override void Look( Senses see )
         {
-            see.Add( WorldPosition );
-            see.Add( Coin.WorldPosition - WorldPosition );
-            see.Add( Controller.IsOnGround );
+            see.Add( "me", WorldPosition );
+            see.Add( "coin", Coin.WorldPosition - WorldPosition );
+            see.Add( "on the ground", Controller.IsOnGround );
         }
 
         protected override void Act( ReadOnlySpan<byte> chosen )
@@ -87,10 +86,37 @@ press a button. Then:
     ./install.sh ../my_game
     dotnet run -c Release --project Practice -- ../my_game minutes=10
 
-It prints how they're getting on, and when it's done it saves the network as a C# file in your game. The
-same component plays with it from then on, and its `Skill` property makes it worse on purpose. If you
-change the game, practise again. It starts afresh each time, and keeps the last network as
-`….cs.before` in case that was better.
+It prints how they're getting on, and when it's done it leaves the network in `Code/Sandbrain/Brains` in your
+game. The same component plays with it from then on, and its `Skill` property makes it worse on purpose. If you
+change the game, practise again. It starts afresh each time unless you say `resume=true`, and keeps the last network beside
+the new one as a hidden file, in case that was better.
+
+The names are for telling you what's wrong. A network remembers what it was taught to see and decide, and if that's
+changed since, the game says what's different instead of letting it play badly. Change `Rules` when the game's rules have changed
+so much that everybody has to be trained again.
+
+### What a network says about itself
+
+Each network is one file, and it says everything about itself:
+
+    dotnet run -c Release --project Practice -- ../my_game/Code/Sandbrain/Brains/Striker.safetensors
+
+    Striker 1.0 (2b7eaa6e841a)
+      sees       me 6, ball 9, ready to kick 1, team 6, opponents 12, which is 34 numbers
+      decides    run 9, kick 2
+      thinks     hidden layers of 64 and 64, a memory of 0 and 0 pages of notes
+      taught     with s&brain 0.5.0, decisions 237668, seed 23188974, on 2026-12-23 22:00 UTC, settings rate 0.001, ...
+      results    reward a round 0.117, goals a round 0.321
+
+- **The version** goes up by a whole number when what it sees, what it decides or the rules have changed, so the one before
+  can't take its place, and by a tenth each time it's taught more.
+- **The id** is worked out from the network itself. Two that think differently, or were taught to see or decide something else, have different ones.
+  Write `net.Id` in a recording and you'll always know who somebody was playing against. A file that's been changed or damaged in any way won't load.
+- **The results** are whatever your game's `Practice.Note`s came to, or your own tests if you teach it yourself.
+
+In the game, `Brains.All` lists what they all say, and `Brains.Find( name )` gets one. s&box puts the files in your game by itself
+when it's published or exported. They can come from anywhere else too, such as a download while the game's running:
+`NeuralNet.Load( bytes )`. The layout is safetensors, which other programs can read.
 
 ### Or try the one that's here
 
@@ -125,8 +151,6 @@ skin, and they'll learn what to make of it:
 - **`Ears`** hear which direction a noise came from and how loud it was, and it's quieter through walls. Tell
   them about noises with `Noises.Make( Scene, position, loudness, "footstep", by: GameObject )`.
 - **`Skin`** feels what's pressing against each side, the ground, and knocks.
-- **`Nearby`** knows where the closest few people or things are and how they're moving. It's only a handful of numbers, so it's
-  much quicker to learn from than eyes. Use it for crowds, traffic and chases.
 
 The same senses do for any game, and players can be fooled by the things that would fool a person.
 
@@ -145,24 +169,26 @@ view.
 learn to write things down, look them up, and replace what's out of date. They take more memory (256 numbers for
 each page) and a little longer to think. They can be used with a `Memory` or instead of one.
 
-### Let them look ahead
+### Or have them think some other way
 
-    public override bool LooksAhead => true;
-
-    protected override void Wonder( Senses truth )
+    public override Plan Thinks( int sees, int decides )
     {
-        foreach ( var room in Rooms ) truth.Add( room.Contains( Enemy ) );   // things they can't see
+        var plan = new Plan( sees, "three turns round the same loop" );
+        var x = plan.Layer( plan.Seen, 64 );
+        Block? loop = null;
+        for ( var turn = 0; turn < 3; turn++ )
+        {
+            var made = plan.Layer( plan.Norm( x ), 64, like: loop );      // the same weights every time
+            loop ??= made;
+            x = plan.Add( x, plan.Tanh( made ) );
+        }
+        plan.Layer( x, decides );
+        return plan;
     }
 
-Players who look ahead learn to predict what they'll sense next, from what they remember and what they've just
-decided to do. `Wonder` is for things they can't sense at all but should be trying to work out. In practice
-they're told how good each guess was, and in the finished game they only have the guess. It gives you:
-
-- **`Guess()`**: what they think is true of the things they can't see, such as which room you're in.
-- **`Imagine( steps )`**: what they think is about to happen.
-- **`Surprise`**: how unexpected the last moment was. Give them some `Curiosity` and they'll go looking for it.
-
-It needs a `Memory`.
+A `Plan` is how a network thinks, step by step: layers, adding, multiplying, gates, softmax, and remembering things from one decision
+to the next. Write it once, and players think by it, practice teaches by it, and it's kept in the network's file. `Plan.Usual` is
+what they do if you don't say.
 
 ### What they're worth
 
@@ -178,13 +204,7 @@ their senses, this is how many of the three were found when one was switched off
 | Memory | 0.8 | 0.9 |
 
 Memory made no difference there. It's essential when the answer depends on something seen earlier, as in the
-tests, but players only learn to use it if it pays, and that can take longer than everything else. Looking ahead
-doesn't make better players by itself. Drivers who learned to share a road with pedestrians did equally well with
-and without it, over five tries each. Use it for what it tells you, such as their guesses and surprise.
-
-What the seeker imagined was a good guide to the next fifth of a second, with 23% less error than expecting
-nothing to change, but only 5% less a second ahead. When she was over 60% sure which room somebody was in she
-was right 88% of the time. The rest of the time, her guesses were no better than knowing which rooms are popular.
+tests, but players only learn to use it if it pays, and that can take longer than everything else.
 
 ### If they aren't getting better
 
@@ -200,13 +220,6 @@ These all came from teaching cars and pedestrians to share a road.
   `Practice.IsOn` it's off while they learn, or they'd leave the braking to it.
 - **Build them a small place to practise.** Theirs was a plain street full of traffic and careless pedestrians, where something
   happened every few seconds. Say which scene it is with `scene=`.
-
-### Let them become individuals
-
-Players of the same kind share a network, so they're all the same person to begin with. Turn on
-`KeepsLearning` and each gets a copy of its own that goes on changing as it plays, by the same `Reward`s as
-in practice. Two that have lived different lives play differently. Their `Own` network can be saved to have
-the same one back another day.
 
 ### Options
 
@@ -234,33 +247,62 @@ This happens inside the game, while they play, with only what s&box allows in ga
     memory.Predict( whatItSeesNow, chances );
 
 `LiveClassifier` learns which of several things happens next, such as where somebody will hide.
-`LiveImitator` watches someone and learns to behave like them. `LifeLearner` is what `KeepsLearning` uses.
+`LiveImitator` watches someone and learns to behave like them.
 
 ## If the real game isn't fast enough
 
 Real games are slower to learn from than bare rules. On an M5 Pro, twelve games at once with `frame=0.1` make 185,000
 decisions a second in a hide and seek where everybody has eyes, ears and a memory, and 860,000 where the senses
 are simpler. That's 10 to 50 million a minute. Simple skills take minutes and hard ones can take hours. If your game
-is slower than that, or needs billions of decisions, you can still write the rules by themselves as an `IWorld`, and
-`Ppo.Run` will play that instead at more than a million a second.
+is slower than that, or needs billions of decisions, you can still write the rules by themselves, and
+`Ppo.Run` will play that instead at more than a million a second. A game is one method, which does what everybody chose and
+shows them what comes of it:
+
+    public void Step( ReadOnlySpan<Place> places )
+    {
+        var me = places[0];
+        if ( me.Chose.Length > 0 ) (me.Reward, me.Ended) = Move( me.Chose[0] );
+        if ( !me.Ended ) me.See( x, y, coinX - x, coinY - y );
+    }
+
 [`Example/`](Example/Program.cs) does it in one file, and learns in ten seconds:
 
     dotnet run -c Release --project Example
+
+To have a program like that beside your own game, run `./install.sh ../my_game core trainer` and put this in its `.csproj`. It
+uses the very files that are in your game:
+
+    <Import Project="../Sandbrain/Sandbrain.props" />
+
+**If the network is large,** learn on the graphics card, with `Graphics = true` in the settings and a lot at once: thousands of worlds, and batches
+of 16,000 decisions or more. There's little to gain with a small one. It works on a Mac with macOS 26, and on a PC with Vulkan 1.3, which comes with the
+graphics driver. Nothing has to be installed. It's meant for Nvidia's RTX cards, and others should take several times as long. It hasn't been tried on
+Windows, or on a card from AMD or Intel.
 
 ## What's where
 
 | Folder | |
 |---|---|
-| `Runtime/` | The networks, and learning during play. Plain C# with no s&box in it |
-| `Game/` | `LearnedPlayer`, their senses, and what plays your game for practice |
+| `Runtime/` | The networks, in plain C# with no s&box in it. In folders of their own: learning during play, and voices |
+| `Game/` | What needs s&box: finding the networks, and in folders of their own `LearnedPlayer`, senses and voices |
 | `Trainer/` | PPO, for learning from millions of tries |
 | `Practice/` | The program that runs your game and teaches it |
 | `Playtest/` | The program that plays your game and reports on it |
 
 To teach players, your game needs some of this inside it. s&box no longer supports library projects, so
-`install.sh` copies the first two into `Code/Sandbrain` in
-your game. Run it again to update. On Windows, copy them there yourself, with `Game/` in a folder of its
-own, and `LICENSE` beside them. To update, first delete everything in `Code/Sandbrain` except `Brains`, which has your trained players.
+`install.sh` copies the first two into `Code/Sandbrain` in your game. Run it again to update. If you don't need all of it, say
+which parts you want, and it remembers for next time:
+
+| `./install.sh ../my_game …` | |
+|---|---|
+| `core` | Only the networks: thinking, choosing and remembering |
+| `players` | `LearnedPlayer`, and practice |
+| `senses` | Eyes, ears and skin for them |
+| `voices` | Throats, and ears that hear what's really there |
+| `live` | Learning from the person playing |
+| `trainer` | For a program of your own that teaches them. It goes in `Sandbrain`, beside `Code`, where s&box doesn't compile it |
+
+It's a shell script, so on Windows run it from Git Bash or WSL.
 
 ## Worth knowing
 
@@ -271,8 +313,8 @@ own, and `LICENSE` beside them. To update, first delete everything in `Code/Sand
   well, you've found an exploit. Real people will find it too.
 - **Count first.** For simple habits, counting what a player has done is a strong rival to a network.
 - **It's quickest on a Mac.** On Apple chips, training uses the matrix hardware through macOS's own
-  Accelerate library. Everywhere else it uses ordinary vector instructions, which are several times
-  slower. It has only been run on macOS so far.
+  Accelerate library. Everywhere else it uses ordinary vector instructions: one thread of an i7-14700F takes about five times
+  as long as one of an M5 Pro. The trainer and the tests run on Linux as well. Practice in the real game has only been tried on macOS.
 - **It's young.** Until version 1.0, names may change from one minor version to the next. [CHANGELOG.md](CHANGELOG.md)
   says what's different.
 
@@ -280,8 +322,8 @@ own, and `LICENSE` beside them. To update, first delete everything in `Code/Sand
 
     dotnet run -c Release --project Tests
 
-They check the fast code against simple versions of the same thing. Set `SANDBRAIN_PLAIN=1` to test the
-version other computers use.
+They check the fast code against simple versions of the same thing, and the graphics card against the processor. Set `SANDBRAIN_PLAIN=1` to
+test the version other computers use.
 
 ## Licence
 

@@ -1,13 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<TargetFramework>net11.0</TargetFramework>
 		<EnableDefaultCompileItems>false</EnableDefaultCompileItems>
 	</PropertyGroup>
 	<ItemGroup>
-		<Compile Include="*.cs;Game/Sent.cs;../Runtime/*.cs;../Trainer/*.cs;../Practice/Games.cs;../Practice/Quick.cs;../Practice/Learner.cs" />
+		<Compile Include="*.cs;Game/Sent.cs;../Runtime/**/*.cs;../Practice/Games.cs;../Practice/Quick.cs" />
 		<EmbeddedResource Include="report.html" LogicalName="report.html" />
-		<EmbeddedResource Include="../Runtime/*.cs;../Game/*.cs;Game/*.cs" LogicalName="game/%(Filename)%(Extension)" />
+		<EmbeddedResource Include="../Runtime/**/*.cs;../Game/**/*.cs;Game/*.cs" LogicalName="game/%(Filename)%(Extension)" />
 	</ItemGroup>
 </Project>

@@ -1,8 +1,1 @@
-<Project Sdk="Microsoft.NET.Sdk">
-	<PropertyGroup>
-		<OutputType>Exe</OutputType>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<TargetFramework>net11.0</TargetFramework>
-	</PropertyGroup>
-	<ItemGroup><Compile Include="../Runtime/*.cs" /><Compile Include="../Trainer/*.cs" /></ItemGroup>
-</Project>
+<Project Sdk="Microsoft.NET.Sdk"><Import Project="../Program.props" /></Project>

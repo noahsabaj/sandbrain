@@ -1,0 +1,9 @@
+<Project>
+	<!-- What the programs in here that use all of s&amp;brain have in common, with the trainer and everything -->
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<TargetFramework>net11.0</TargetFramework>
+	</PropertyGroup>
+	<ItemGroup><Compile Include="$(MSBuildThisFileDirectory)Runtime/**/*.cs;$(MSBuildThisFileDirectory)Trainer/*.cs" /></ItemGroup>
+</Project>

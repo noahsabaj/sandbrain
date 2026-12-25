@@ -1,0 +1,6 @@
+<Project>
+	<!-- s&brain and its trainer, for a program that teaches a game's players. install.sh puts it in the game. Import it in the program's
+	     project, and it has the very same s&brain as the game does -->
+	<PropertyGroup><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
+	<ItemGroup><Compile Include="$(MSBuildThisFileDirectory)../Code/Sandbrain/*.cs;$(MSBuildThisFileDirectory)*.cs" /></ItemGroup>
+</Project>
