@@ -29,6 +29,9 @@ they were taught. Players trained with 0.4.0 have to be converted once. A few na
   1.4 times as many. It uses all of the computer's cores unless you say otherwise.
 - Practice leaves networks in `Code/Sandbrain/Brains` as `.safetensors`, and the one before as a hidden file, which isn't published with the game.
 
+### Fixed
+- The games it starts each have ports of their own again. s&box calls that option something else now.
+
 ### Removed
 - Playtests with `mode=learned` and `mode=curious`, which never found more than the usual tester.
 - `KeepsLearning` and `LifeLearner`, because no game used them.

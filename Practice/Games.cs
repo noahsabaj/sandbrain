@@ -183,7 +183,7 @@ sealed class Games : IDisposable
 	{
 		var start = new ProcessStartInfo( Path.Combine( engine, ServerName ) ) { WorkingDirectory = engine, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 		// Nobody's listening, so there's no need to work out how sounds echo round the rooms
-		foreach ( var a in new[] { "-nooverlay", "-port", (27200 + number).ToString(), "+net_hide_address", "1", "+snd_reverb_enable", "0", "+snd_occlusion_enable", "0", "+game", project } ) start.ArgumentList.Add( a );
+		foreach ( var a in new[] { "-nooverlay", "+port", $"{27200 + number}", "+net_query_port", $"{27400 + number}", "+net_hide_address", "1", "+snd_reverb_enable", "0", "+snd_occlusion_enable", "0", "+game", project } ) start.ArgumentList.Add( a );
 		var process = Process.Start( start );
 
 		// There are a lot of them, and they'd otherwise get in the way of the trainer, and of whoever's using the computer
