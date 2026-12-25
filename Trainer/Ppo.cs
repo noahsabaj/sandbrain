@@ -101,7 +101,10 @@ public sealed partial class Ppo
 	PpoSettings settings = new();
 	Label last;
 
-	Dictionary<string, string> Story => new()
+	/// <summary>Anything else about how it was taught that its file should say.</summary>
+	public Dictionary<string, string> Notes { get; } = new();
+
+	Dictionary<string, string> Story => new( Notes )
 	{
 		["with"] = $"s&brain {SandbrainVersion.Current}", ["decisions"] = $"{Decisions}", ["seed"] = $"{seed}", ["on"] = FormattableString.Invariant( $"{DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC" ),
 		["settings"] = FormattableString.Invariant( $"rate {settings.Rate:0.######}, patience {settings.Patience}, exploration {settings.Exploration:0.######}, {settings.Epochs} times over in {settings.BatchSize}s, stretches of {Stretch}" )
