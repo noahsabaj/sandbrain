@@ -83,12 +83,7 @@ sealed class GpuPlan
 	public GpuPlan( Plan plan, string t, int most, int along )
 	{
 		var (made, last) = (plan.made, plan.made.FindLastIndex( e => e.Op < Op.Recall ));
-		var own = Enumerable.Range( 0, made.Count ).Where( i => made[i].Op == Op.Layer && made[i].Number == i ).ToList();
-
-		// Whatever depends on what's remembered has to wait for it. If it also has a say in what's remembered next, it has to go a moment at a time
-		var (waits, leads, turns) = (new bool[made.Count], new bool[made.Count], new int[made.Count]);
-		for ( var i = 0; i < made.Count; i++ ) waits[i] = made[i].Op is Op.Recall or Op.Remember || made[i].From.Any( x => waits[x.Of] );
-		for ( var i = made.Count - 1; i >= 0; i-- ) if ( leads[i] |= made[i].Op == Op.Remember ) foreach ( var x in made[i].From ) leads[x.Of] = true;
+		var (own, (waits, leads), turns) = (plan.Own.ToList(), Plan.Order( made ), new int[made.Count]);
 		for ( var i = 0; i < made.Count; i++ )
 		{
 			var before = made[i].From.Select( x => turns[x.Of] ).Append( !waits[i] ? 0 : leads[i] ? Part : Part * 2 ).Max();

@@ -24,6 +24,7 @@ sealed class Scaling
 	}
 
 	public float[] Middle => mean.Select( m => (float)m ).ToArray();
+	public float[] Over => Spread.Select( x => 1f / x ).ToArray();
 	public float[] Spread => square.Select( q => count == 0 ? 1f : (float)Math.Max( Math.Sqrt( q / count ), 1e-2 ) ).ToArray();
 	public bool KnowsNothing => count == 0;
 
@@ -160,7 +161,7 @@ public sealed partial class Ppo
 		Experience.Fit( ref all.Advantages, all.Rows );
 		Experience.Fit( ref all.Returns, all.Rows );
 
-		var (middle, over) = (scaling.Middle, scaling.Spread.Select( x => 1f / x ).ToArray());
+		var (middle, over) = (scaling.Middle, scaling.Over);
 		crew.Run( fragments.Count, ( _, n ) =>
 		{
 			var (f, start) = (fragments[n], all.Starts[n]);

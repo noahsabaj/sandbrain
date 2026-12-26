@@ -47,9 +47,13 @@ public sealed class Parcel : IDisposable
 	public void Pass( ref string x ) { if ( to is null ) x = from.ReadString(); else to.Write( x ); }
 
 	/// <summary>A list of numbers, along with how many there are. Null is the same as none.</summary>
-	public void Pass( ref int[] x ) { var n = x?.Length ?? 0; Pass( ref n ); if ( to is null ) x = new int[n]; Pass( x, n * 4 ); }
-	public void Pass( ref byte[] x ) { var n = x?.Length ?? 0; Pass( ref n ); if ( to is null ) x = new byte[n]; Pass( x, n ); }
-	public void Pass( ref float[] x ) { var n = x?.Length ?? 0; Pass( ref n ); if ( to is null ) x = new float[n]; Pass( x, n * 4 ); }
+	public void Pass<T>( ref T[] x ) where T : unmanaged
+	{
+		var n = x?.Length ?? 0;
+		Pass( ref n );
+		if ( to is null ) x = new T[n];
+		if ( n > 0 ) Pass( x, Buffer.ByteLength( x ) );
+	}
 
 	/// <summary>The start of a list of numbers that's already long enough.</summary>
 	public void Pass( Array x, int bytes )

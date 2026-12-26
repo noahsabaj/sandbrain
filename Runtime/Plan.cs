@@ -96,6 +96,13 @@ public sealed class Plan
 
 	public Block Join( params Block[] all ) => Make( Op.Join, all.Sum( x => x.Length ), all );
 
+	/// <summary>Layers of these sizes, one after another.</summary>
+	public Block Hidden( Block x, params int[] sizes )
+	{
+		foreach ( var size in sizes ) x = Tanh( Layer( x, size ) );
+		return x;
+	}
+
 	/// <summary>What was remembered the last time, or nothing but zeros if this is the first. It has to be told what to <see cref="Remember"/> for next time.</summary>
 	public Block Recall( int size ) => Make( Op.Recall, size );
 	public void Remember( Block recalled, Block now ) => Make( Op.Remember, recalled.Length, [recalled, now] );
@@ -117,8 +124,7 @@ public sealed class Plan
 	public void Lean( Block x, float? by = null ) => Make( Op.Lean, x.Length, [x], by is null ? 1 : 0, by ?? 0f );
 
 	/// <summary>
-	/// Layers of these sizes, one after another. It can have a memory, where each number has a gate, from 0 to keep it to 1 to replace it with
-	/// something new. And it can have pages of notes, for facts that change: small tables that are written to and read from by likeness.
+	/// Layers of these sizes, one after another. It can have a memory, see <see cref="Rethink"/>. And it can have pages of notes, for facts that change: small tables that are written to and read from by likeness.
 	/// Something's kept under a key, and anything like that key brings it back. Writing under the same key again replaces what was there and
 	/// leaves the rest alone, so "the kitchen's empty" can become "somebody's in the kitchen". (It's the gated delta rule.)
 	/// </summary>
@@ -126,8 +132,7 @@ public sealed class Plan
 	public static Plan Usual( int[] sizes, int memory = 0, int notes = 0 )
 	{
 		var p = new Plan( sizes[0], $"hidden layers of {string.Join( " and ", sizes[1..^1] )}, a memory of {memory} and {notes} pages of notes" );
-		var x = p.Seen;
-		foreach ( var size in sizes[1..^1] ) x = p.Tanh( p.Layer( x, size ) );
+		var x = p.Hidden( p.Seen, sizes[1..^1] );
 		if ( memory == 0 && notes == 0 )
 		{
 			p.Layer( x, sizes[^1] );
@@ -205,8 +210,19 @@ public sealed class Plan
 	/// <summary>Where what's remembered is, and what it's to be for the next time.</summary>
 	internal (Block Was, Block Now)[] Kept => Arrange().kept;
 	internal IEnumerable<(int Layer, Block Outputs, float? By)> Leans => made.Where( e => e.Op == Op.Lean ).Select( e => (Array.IndexOf( Own, made[e.From[0].Of].Number ), e.From[0], e.Number == 1 ? (float?)null : e.By) );
-	int[] Own => Enumerable.Range( 0, made.Count ).Where( i => made[i].Op == Op.Layer && made[i].Number == i ).ToArray();
 	(Block, Block)[] kept;
+
+	/// <summary>Which of the layers have weights of their own. The others use those of one that came before.</summary>
+	internal int[] Own => Enumerable.Range( 0, made.Count ).Where( i => made[i].Op == Op.Layer && made[i].Number == i ).ToArray();
+
+	/// <summary>Whatever depends on what's remembered has to wait for it. If it also leads to what's remembered next, it has to go a moment at a time.</summary>
+	internal static (bool[] Waits, bool[] Leads) Order( List<Entry> made )
+	{
+		var (waits, leads) = (new bool[made.Count], new bool[made.Count]);
+		for ( var i = 0; i < made.Count; i++ ) waits[i] = made[i].Op is Op.Recall or Op.Remember || made[i].From.Any( x => waits[x.Of] );
+		for ( var i = made.Count - 1; i >= 0; i-- ) if ( leads[i] |= made[i].Op == Op.Remember ) foreach ( var x in made[i].From ) leads[x.Of] = true;
+		return (waits, leads);
+	}
 
 	/// <summary>How much there is to remember, what's on their mind, and what they decide. The last two are always a whole row.</summary>
 	public int Remembers => made.Where( e => e.Op == Op.Recall ).Sum( e => e.Size );
@@ -258,15 +274,12 @@ public sealed class Plan
 					joined.Add( (i, n) );
 				}
 
-		// Whatever depends on what's remembered has to wait for it. If it also has a say in what's remembered next, it has to go a moment at a time
-		var (waits, matters) = (new bool[made.Count], new bool[made.Count]);
-		for ( var i = 0; i < made.Count; i++ ) waits[i] = Is( i, Op.Recall ) || made[i].From.Any( x => waits[x.Of] );
-		for ( var i = made.Count - 1; i >= 0; i-- ) if ( matters[i] || Is( i, Op.Remember ) ) foreach ( var x in made[i].From ) matters[x.Of] = true;
+		var (waits, leads) = Order( made );
 		var all = new List<Step>[] { new(), new(), new() };
 		var use = 0;
 		for ( var i = 0; i < made.Count; i++ )
 		{
-			var (e, to, turn) = (made[i], At( new( i, 0, made[i].Size ) ), !waits[i] ? 0 : matters[i] ? 1 : 2);
+			var (e, to, turn) = (made[i], At( new( i, 0, made[i].Size ) ), !waits[i] ? 0 : leads[i] ? 1 : 2);
 			if ( e.Op == Op.Join )
 				for ( int n = 0, at = 0; n < e.From.Length; at += e.From[n++].Length )
 				{

@@ -34,6 +34,9 @@ struct Sixteen
 /// </summary>
 static class Fast
 {
+	/// <summary>A number that's usually small, and now and then not, either way.</summary>
+	public static float Unsteady( Random luck ) => MathF.Sqrt( -2f * MathF.Log( 1f - luck.NextSingle() * 0.99999f ) ) * MathF.Cos( MathF.Tau * luck.NextSingle() );
+
 	/// <summary>Where to find the weights from an input to four of the outputs.</summary>
 	public static int At( int input, int block, int inputs ) => (block & ~3) * inputs + input * 4 + (block & 3);
 

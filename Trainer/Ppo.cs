@@ -199,7 +199,7 @@ public sealed partial class Ppo
 		while ( true )
 		{
 			var began = clock.Elapsed.TotalSeconds;
-			(middle, over) = (scaling.Middle, scaling.Spread.Select( x => 1f / x ).ToArray());
+			(middle, over) = (scaling.Middle, scaling.Over);
 			crew.Run( (tables.Length + perJob - 1) / perJob, ( w, job ) => Play( team[w], job * perJob, Math.Min( tables.Length, (job + 1) * perJob ) ) );
 			playing += clock.Elapsed.TotalSeconds - began;
 			total += fragments.Sum( f => (long)f.Steps );

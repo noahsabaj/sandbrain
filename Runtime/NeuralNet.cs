@@ -57,7 +57,7 @@ public sealed class NeuralNet
 			var scale = (l == Layers[^1] ? last : 1f) / MathF.Sqrt( l.From );
 			for ( var i = 0; i < l.From; i++ )
 				for ( var o = 0; o < l.To; o++ )
-					l.Weights[Fast.At( i, o / 4, l.From )][o % 4] = MathF.Sqrt( -2f * MathF.Log( 1f - luck.NextSingle() * 0.99999f ) ) * MathF.Cos( MathF.PI * 2f * luck.NextSingle() ) * scale;
+					l.Weights[Fast.At( i, o / 4, l.From )][o % 4] = Fast.Unsteady( luck ) * scale;
 		}
 		foreach ( var (layer, x, by) in plan.Leans )
 			for ( var o = x.At; o < x.At + x.Length; o++ )
