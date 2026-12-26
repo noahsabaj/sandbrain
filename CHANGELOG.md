@@ -3,6 +3,14 @@
 s&brain follows [semantic versioning](https://semver.org). It's still 0.x, so a new minor version (0.**3**.0) can
 change how things are used, and a patch (0.3.**1**) never does. After updating, run `install.sh` on your game again.
 
+## Unreleased
+
+- Add recurrent feedback, two coupled memories with independent or shared write gates, external pulses and conditioning vectors. The new constructors use the existing plan format.
+- Compare actions from the same recurrent state with `Alternatives`. A committed branch carries its output, memory and intermediate features. The live random stream advances by a single decision.
+- Add minibatch supervision and regularized linear prediction to the trainer.
+- Support frozen collection, decision masks, policy-only credit, configurable trace decay and continuation across segment boundaries in the on-card trainer.
+- Remove repeat allocations in inference and skip optimizer, gradient and reverse-pass storage when networks are frozen.
+
 ## 0.5.0 (25 December 2026)
 
 What a network knows and somebody who's thinking with it are now two things, a game to practise in is one method, and networks know what

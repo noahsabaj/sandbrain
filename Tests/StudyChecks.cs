@@ -1,0 +1,196 @@
+using System;
+using System.Linq;
+using Sandbrain;
+
+static class StudyChecks
+{
+	public static void Run( Action<string, bool, string> check, bool gpu )
+	{
+		foreach ( var coupled in new[] { false, true } )
+		{
+			var plan = Temporal.Clocked( 15, [32, 16], 8, 8, 6, coupled );
+			var original = new NeuralNet( plan, new Random( 718 ) ).Taught( [16], [3, 3] );
+			var restored = NeuralNet.Load( original.Save( new Label { Name = "two clocks" } ) );
+			var brain = new Thinker( restored );
+			var rng = new Random( 191 );
+			var ok = true;
+			for ( int i = 0; i < 65; i++ )
+			{
+				float[] previous = brain.Remembered[8..];
+				for ( int k = 0; k < 15; k++ ) brain.Input[k] = rng.NextSingle() * 2 - 1;
+				brain.Input[15] = i % 8 == 0 ? 1 : 0;
+				brain.Think();
+				ok &= previous.SequenceEqual( brain.Remembered[8..] ) == (i % 8 != 0);
+			}
+			check( "slow memory writes only on a pulse", ok, plan.Words );
+			var cases = new Alternatives( restored, 8 );
+			var before = brain.Remembered.ToArray();
+			var solo = new Thinker( restored );
+			before.CopyTo( solo.Remembered, 0 );
+			cases.Begin( brain );
+			for ( int k = 0; k < 8; k++ ) cases.Input( k )[1] = k;
+			cases.Input( 6 ).CopyTo( solo.Input, 0 );
+			cases.Sample( new Random( 270 ), 1 );
+			byte[] first = new byte[2], second = new byte[2];
+			Scores.Choose( solo.Think(), restored.Decides.Lengths, first, 1, new Random( 270 ) );
+			ok = before.SequenceEqual( brain.Remembered );
+			cases.Commit( 6, brain, second );
+			double diff = solo.Remembered.Zip( brain.Remembered, ( a, b ) => Math.Abs( a - b ) ).Max();
+			ok &= brain.OnItsMind.ToArray().Zip( solo.OnItsMind.ToArray(), ( a, b ) => Math.Abs( a - b ) ).Max() < 1e-5;
+			ok &= brain.ThoughtWith == restored && brain.Input.SequenceEqual( solo.Input );
+			check( "a rejected branch never writes live memory", ok && first.SequenceEqual( second ) && diff < 1e-5, $"maximum gap {diff:g2}" );
+		}
+		var all = new NeuralNet( [9, 16, 8], 31, 8 ).Taught( [9], [3, 2, 3] );
+		var a1 = new Thinker( all );
+		var a2 = new Thinker( Temporal.Actions( all, 2 ) );
+		var same = true;
+		for ( int t = 0; t < 32; t++ )
+		{
+			a1.Input[3] = a2.Input[3] = t * .017f;
+			same &= a1.Think().Take( 5 ).SequenceEqual( a2.Think() ) && a1.Remembered.SequenceEqual( a2.Remembered );
+		}
+		check( "deleting prediction heads preserves every control", same, "32 recurrent steps" );
+		var readout = new Ridge( 2, 2 );
+		readout.Add( [1, 0, 0, 1], [2, 3, -3, 4] );
+		readout.Add( [1, 0, 0, 1], [2, 3, -3, 4] );
+		var layer = new Thinker( readout.Fit( .5 ) );
+		layer.Input[0] = 1; layer.Input[1] = -2; layer.Think();
+		check( "the regularized linear readout has the analytic solution", Math.Abs( layer.Output[0] - 4 ) < 1e-5 && Math.Abs( layer.Output[1] + 2.5f ) < 1e-5, string.Join( ", ", layer.Output ) );
+
+		var line = new NeuralNet( [2, 1], new float[3] );
+		float[] Fit( int rows )
+		{
+			var learner = new BatchLearner( line, rows );
+			for ( int j = 0; j < rows; j++ ) learner.Input[2 * j] = .01f;
+			for ( int n = 0; n < 4; n++ )
+			{
+				var y = learner.Predict( rows );
+				for ( int i = 0; i < rows; i++ ) learner.OutputGradient[i] = (y[i] - .1f) * .001f;
+				learner.Update( .005f );
+			}
+			return learner.Snapshot().GetParameters();
+		}
+		var delta = Fit( 1 ).Zip( Fit( 128 ), ( a, b ) => Math.Abs( a - b ) ).Max();
+		check( "replicating examples leaves a mean-loss update unchanged", delta < 1e-6, $"maximum gap {delta:g2}" );
+		var f = Temporal.Feedback( 8, 16, 12, 4, 6 );
+		var sample = new Thinker( new NeuralNet( f, new Random( 12 ) ) );
+		for ( int i = 0; i < 100; i++ ) sample.Think();
+		long start = GC.GetAllocatedBytesForCurrentThread();
+		for ( int i = 0; i < 500; i++ ) sample.Think();
+		long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+		check( "recurrent inference reuses its workspace", bytes == 0, $"{bytes} managed bytes for 500 calls" );
+		var train = new GpuPlan( f, "f16", 8192, 16 );
+		var frozen = new GpuPlan( f, "f16", 8192, 16, true );
+		check( "inference skips the backward workspace", frozen.Bytes < train.Bytes && frozen.Wrongs.Count == 0 && train.Values.All( x => frozen.Values[x.Key] == x.Value ), $"{train.Bytes} -> {frozen.Bytes} bytes" );
+		if ( gpu )
+		{
+			TestMasks( check );
+			TestRollouts( check );
+		}
+	}
+
+	sealed class Segments( Dials game, ulong fresh ) : ICardWorld
+	{
+		public int Players => game.Players;
+		public int Apart => game.Apart;
+		public ulong Sees => game.Sees;
+		public ulong Afresh => fresh;
+		public ulong Chosen => game.Chosen;
+		public ulong Rewards => game.Rewards;
+		public ulong Ended => game.Ended;
+		public void Step( Gpu.List list ) => game.Step( list );
+	}
+
+	static void TestRollouts( Action<string, bool, string> check )
+	{
+		const int steps = 16, each = steps + 1;
+		var kind = new Kind { Sees = [Dials.Seen], Decides = [3, 2], Plan = Temporal.Feedback( Dials.Seen, 16, 12, 8, 5 ) };
+		var training = new Ppo( kind, 22 ) { Stretch = steps };
+		var frozen = new Ppo( kind, 22 ) { Stretch = steps };
+		using var full = training.OnCard( Dials.Many );
+		using var sampler = frozen.OnCard( Dials.Many, true );
+		Segments Make( Gpu device )
+		{
+			var flags = device.Card( Dials.Many * 4 );
+			device.Send<float>( Enumerable.Range( 0, Dials.Many ).Select( i => (float)(i % 2) ).ToArray(), flags );
+			return new( new Dials( device ), flags.Address );
+		}
+		full.Continuation = .72f;
+		sampler.SaveContexts = true;
+		full.Practise( Make( full.Card ), steps, .9f );
+		sampler.Collect( Make( sampler.Card ), steps );
+		var sample = sampler.Card.Fetch<byte>( sampler.choices );
+		var did = full.Card.Fetch<byte>( full.choices );
+		var predicted = sampler.Card.Fetch<float>( sampler.values );
+		var v = full.Card.Fetch<float>( full.values );
+		var r = full.Card.Fetch<float>( full.returns );
+		var saved = sampler.Card.Fetch<float>( sampler.remembered );
+		var memory = full.Card.Fetch<float>( full.remembered );
+		double delta = 0, boundary = 0;
+		int soft = 0, hard = 0, mismatches = 0;
+		for ( int p = 0; p < Dials.Many; p++ )
+		{
+			for ( int t = 0; t < steps; t++ )
+			{
+				var row = p * each + t;
+				delta = Math.Max( delta, Math.Abs( v[row] - predicted[row] ) );
+				if ( did[2 * row] != sample[2 * row] || did[2 * row + 1] != sample[2 * row + 1] ) mismatches++;
+				if ( (p + t + 1) % 5 != 0 ) continue;
+				var reward = did[2 * row] - .5 * did[2 * row + 1] + p % 3;
+				if ( p % 2 == 0 ) { reward += .72 * v[row + 1]; soft++; }
+				else hard++;
+				boundary = Math.Max( boundary, Math.Abs( reward - r[row] ) );
+			}
+		}
+		var gap = saved.Zip( memory, ( a, b ) => Math.Abs( a - b ) ).Max();
+		check( "frozen and training rollouts agree", mismatches == 0 && delta < 1e-5 && gap < 1e-5 && sampler.logChances.Bytes == 0, $"controls {mismatches}, values {delta:g3}, memory {gap:g3}" );
+		check( "only continuing segments receive the next value", hard > 0 && soft > 0 && boundary < 1e-5, $"{soft} soft, {hard} hard, largest error {boundary:g4}" );
+		bool caught = false;
+		try { sampler.SaveContexts = false; } catch ( InvalidOperationException ) { caught = true; }
+		check( "a frozen rollout keeps its allocated layout", caught, "no change after allocation" );
+	}
+
+	static void TestMasks( Action<string, bool, string> check )
+	{
+		const int steps = 32, many = Dials.Many;
+		var kind = new Kind { Sees = [Dials.Seen], Decides = [3, 2], Hidden = [16] };
+		var baseline = new Ppo( kind, 8 ) { Stretch = steps };
+		var masked = new Ppo( kind, 8 ) { Stretch = steps };
+		using var plain = baseline.OnCard( many );
+		using var card = masked.OnCard( many );
+		var world = new Dials( card.Card );
+		var flag = card.Card.Card( many * 8 );
+		card.Card.Send<float>( Enumerable.Range( 0, many * 2 ).Select( n => n < many ? 1f : 0f ).ToArray(), flag );
+		world.Enabled = flag.Address;
+		var extra = card.Card.Card( many * (steps + 1) * 4 );
+		card.Card.Send<float>( Enumerable.Repeat( .125f, many * (steps + 1) ).ToArray(), extra );
+		card.PolicyBonus = extra.Address;
+		// Keep the GAE shader identical. A different fused multiply-add schedule can differ by a few ulps.
+		plain.PolicyBonus = plain.Card.Card( many * (steps + 1) * 4 ).Address;
+		var reference = plain.Practise( new Dials( plain.Card ), steps, .9f );
+		var sample = card.Practise( world, steps, .9f );
+		var pick = card.Card.Fetch<byte>( card.choices );
+		var old = plain.Card.Fetch<float>( plain.returns );
+		var current = card.Card.Fetch<float>( card.returns );
+		var values = card.Card.Fetch<float>( card.advantages );
+		var baseValue = plain.Card.Fetch<float>( plain.advantages );
+		var ok = sample.Reward == reference.Reward;
+		double returns = 0, bonus = 0; int bad = 0;
+		for ( int i = 0; i < many * (steps + 1); i++ )
+		{
+			if ( i % (steps + 1) == steps ) continue;
+			if ( pick[2 * i] >= 3 || pick[2 * i + 1] != 255 ) bad++;
+			returns = Math.Max( returns, Math.Abs( old[i] - current[i] ) );
+			bonus = Math.Max( bonus, Math.Abs( values[i] - baseValue[i] - .125f ) );
+		}
+		var pieces = Enumerable.Range( 0, many ).Select( n => new Piece( n * (steps + 1), steps, n ) ).ToArray();
+		float[] slope = null;
+		masked.Peek = x => slope = x[0];
+		card.Learn( pieces, new Aim( sample.Average, sample.Deviation, .03f, .001f ) );
+		var move = card.Finish().Moved;
+		var last = slope.AsSpan( slope.Length - 85, 85 );
+		ok &= bad == 0 && returns == 0 && bonus < 2e-5;
+		ok &= last[..48].ToArray().Any( x => x != 0 ) && last[48..80].ToArray().All( x => x == 0 ) && last[^2] == 0 && last[^1] == 0;
+		check( "ignored heads get zero credit, actor bonuses leave returns intact", ok && Math.Abs( move ) < 1e-4, $"approximate KL {move:g3}, reward difference {sample.Reward - reference.Reward:g4}, bad masks {bad}, returns {returns:g3}, credit error {bonus:g3}, active {last[..48].ToArray().Max( Math.Abs ):g4}, ignored {last[48..80].ToArray().Max( Math.Abs ):g4} biases {last[^2]},{last[^1]}" );
+	}
+}

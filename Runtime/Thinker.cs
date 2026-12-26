@@ -34,9 +34,14 @@ public sealed class Thinker
 			if ( net is null || (net.Plan != value.Plan && $"{net.Plan}" != $"{value.Plan}") )
 			{
 				var plan = value.Plan;
-				(Input, Remembered, next) = (new float[plan.Seen.Length], new float[plan.Remembers], new float[plan.Remembers]);
-				values = plan.Rows.Select( ( length, row ) => row == plan.Recalled ? Remembered : new float[length] ).ToArray();
-				sums = plan.Steps.SelectMany( x => x ).Where( s => s.Starts ).OrderBy( s => s.Use ).Select( s => new Float4[(s.To.Length + 15) / 16 * 4] ).ToArray();
+				var size = plan.Remembers;
+				(Input, Remembered, next) = (new float[plan.Seen.Length], new float[size], new float[size]);
+				var rows = plan.Rows;
+				var recall = plan.Recalled;
+				values = new float[rows.Length][];
+				for ( int i = 0; i < rows.Length; i++ )
+					values[i] = i == recall ? Remembered : rows[i] == 0 ? Array.Empty<float>() : new float[rows[i]];
+				sums = Array.ConvertAll( plan.SumSizes, x => new Float4[x] );
 				spare = null;
 			}
 			net = value;
@@ -54,6 +59,20 @@ public sealed class Thinker
 	float[] next;
 	Float4[][] sums, spare;
 	Span<float> Of( Block x ) => values[x.Of].AsSpan( x.At, x.Length );
+
+	/// <summary>For optional diagnostics in the same assembly. Only inspect blocks retained in the compiled plan.</summary>
+	internal ReadOnlySpan<float> Activation( Block block ) => Of( block );
+
+	// Keep the destination's array identities. A trainer can use every activation of the chosen branch,
+	// including normalized inputs and the features exposed through OnItsMind.
+	internal void Accept( Thinker chosen )
+	{
+		if ( net != chosen.net || chosen.ThoughtWith != net ) throw new InvalidOperationException( "Incompatible thought." );
+		if ( net.Spread is not null ) chosen.Input.CopyTo( Input, 0 );
+		for ( int i = 0; i < values.Length; i++ )
+			if ( values[i].Length != 0 ) chosen.values[i].CopyTo( values[i], 0 );
+		ThoughtWith = net;
+	}
 
 	public Thinker( NeuralNet net ) => Net = net;
 

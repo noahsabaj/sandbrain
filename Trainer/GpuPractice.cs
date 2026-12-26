@@ -21,6 +21,9 @@ interface ICardWorld
 	/// <summary>If they also have to guess something, which only the world knows: which answer is right for each player, one kind of guess after another. See <see cref="Ppo.Guess"/>.</summary>
 	ulong Truth => 0;
 
+	/// <summary>Optional per-group validity bits in the same layout as Chosen. Zero excludes a head from both PPO probabilities and its gradients.</summary>
+	ulong Enabled => 0;
+
 	/// <summary>What the last step was worth to each of them, and 1 if it was the end of something.</summary>
 	ulong Rewards { get; }
 	ulong Ended { get; }
@@ -41,6 +44,56 @@ sealed partial class GpuMaths
 	(int Players, int Steps, int Apart) played;
 	uint thoughts;
 
+	// Each player has Steps + 1 rows. The final row is for the bootstrap only.
+	internal int Players => played.Players;
+	internal int Steps => played.Steps;
+	internal int Width => inputs;
+	internal int MemorySize => remembers;
+	internal ulong PayAddress => rewards.Address;
+	internal ulong TerminalAddress => ended.Address;
+
+	/// <summary>Only borrow after completion. A unified memory view expires on the next write
+	/// or when the card is disposed. A discrete card returns a copy.</summary>
+	internal Span<T> Borrow<T>( Gpu.Memory memory ) where T : unmanaged =>
+		gpu is Metal && memory.At != 0 ? memory.As<T>() : gpu.Fetch<T>( memory ).AsSpan();
+	internal Span<float> Pay => Borrow<float>( rewards );
+	internal ReadOnlySpan<float> Terminals => Borrow<float>( ended );
+	internal void CommitPay( ReadOnlySpan<float> data )
+	{
+		if ( data.Length != rewards.Bytes / 4 ) throw new ArgumentException( "Expected one reward per rollout row." );
+		if ( gpu is Metal && rewards.At != 0 ) data.CopyTo( rewards.As<float>() );
+		else gpu.Send<float>( data, rewards );
+	}
+
+	/// <summary>Optional reward shaping after the rollout has finished on device, before advantages are calculated.</summary>
+	internal Action<GpuMaths> BeforeReturns { get; set; }
+	/// <summary>As above, but enqueue the work after collection and before GAE with no host round trip.</summary>
+	internal Action<GpuMaths, Gpu.List> OnRollout { get; set; }
+
+	/// <summary>Adjacent replications can use common random numbers for paired interventions. One means independent draws.</summary>
+	internal int DrawGroup { get; set; } = 1;
+	/// <summary>Optional per-row flag for independent actions during a paired intervention.</summary>
+	internal Func<ulong> IndependentDraws { get; set; }
+
+	/// <summary>Optional extra actor credit per transition. Does not enter the critic, the next segment, or reported game rewards.</summary>
+	internal ulong PolicyBonus { get; set; }
+
+	/// <summary>Optional discounted continuation at a segment end if the episode itself is still live.
+	/// The boundary cuts the trace, but the last action can earn part of the next segment's initial value.</summary>
+	internal float Continuation { get; set; }
+	internal double Trace { get; set; } = .95;
+	/// <summary>Keep pre-decision recurrent states at stretch starts when collecting dynamics samples.</summary>
+	bool saveContexts;
+	internal bool SaveContexts
+	{
+		get => saveContexts;
+		set
+		{
+			if ( all is not null && value != saveContexts ) throw new InvalidOperationException( "Set the context layout before collection." );
+			saveContexts = value;
+		}
+	}
+
 	/// <summary>Write a part of a program that's done once for every player: which one it is, and a 0 to start from.</summary>
 	internal static void Everybody( Kernel k, int players, Action<V, V> what )
 	{
@@ -57,22 +110,34 @@ sealed partial class GpuMaths
 		return k.Do( "u32", 194, Mixed( h, 16 ), k.Const( "u32", 8 ) ).As( "f32" ) * (1.0 / (1 << 24));
 	}
 
-	/// <summary>Everybody plays for so many steps, and then it's worked out how good each of their decisions was. The next time they carry on from there, for as many steps again.</summary>
-	/// <returns>How the advantages are spread, for an <see cref="Aim"/>.</returns>
-	public (float Average, float Deviation, double Reward) Practise( ICardWorld world, int steps, float patience )
+	/// <summary>For frozen data collection, keep actions, observations, values and boundaries without allocating optimizer or return buffers.</summary>
+	internal void Collect( ICardWorld world, int steps )
 	{
-		var (players, each, stretches) = (world.Players, steps + 1, steps / along);
-		var rows = (long)players * each;
+		if ( !sampling ) throw new InvalidOperationException( "Use a sampling-only rollout." );
+		Rollout( world, steps );
+		gpu.Wait();
+	}
+
+	void Rollout( ICardWorld world, int steps )
+	{
+		if ( DrawGroup < 1 || !double.IsFinite( Trace ) || Trace is < 0 or > 1 || !float.IsFinite( Continuation ) || Continuation is < 0 or > 1 )
+			throw new ArgumentOutOfRangeException( "Invalid group size, trace or continuation." );
+		var (players, each, stretches) = (world.Players, checked(steps + 1), steps / along);
+		if ( players < 1 || world.Apart < players ) throw new ArgumentException( "Expected positive player count and one column per player." );
+		var rows = checked(players * each);
+		if ( (long)rows * Math.Max( inputs, groups.Length ) > int.MaxValue )
+			throw new ArgumentException( "Rollout exceeds addressable rows." );
 		if ( steps < 1 || steps % along != 0 ) throw new ArgumentException( $"They go over what they did {along} decisions at a time, so it takes a multiple of that many steps, and not {steps}" );
 		if ( players > most ) throw new ArgumentException( $"There's room for {most} players at once, and this world has {players}. Say so to OnCard" );
 		if ( all is not null && played != (players, steps, world.Apart) ) throw new ArgumentException( $"It has to be {played.Players} players for {played.Steps} steps each time, and this is {players} for {steps}. Start again with another OnCard" );
 		if ( all is null )
 		{
 			// It's all kept on the card, and everybody has one more row, for how things stand at the end
-			(seen, fresh, choices, logChances) = (gpu.Card( rows * inputs * 4 ), gpu.Card( rows ), gpu.Card( rows * groups.Length ), gpu.Card( rows * 4 ));
-			(advantages, returns, values, rewards, ended) = (gpu.Card( rows * 4 ), gpu.Card( rows * 4 ), gpu.Card( rows * 4 ), gpu.Card( rows * 4 ), gpu.Card( rows * 4 ));
-			(remembered, sums) = (gpu.Card( (long)players * (1 + stretches) * remembers * 4 ), gpu.Back( players * 12L ));
-			(all, isJudged, played) = (new Experience { Players = players, Rows = (int)rows, Stretches = players * stretches }, true, (players, steps, world.Apart));
+			(seen, fresh, choices, logChances) = (gpu.Card( (long)rows * inputs * 4 ), gpu.Card( rows ), gpu.Card( (long)rows * groups.Length ), sampling ? default : gpu.Card( (long)rows * 4 ));
+			(values, rewards, ended) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ));
+			remembered = gpu.Card( (long)players * (sampling && !SaveContexts ? 1 : 1 + stretches) * remembers * 4 );
+			if ( !sampling ) (advantages, returns, sums) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Back( players * 12L ));
+			(all, isJudged, played) = (new Experience { Players = players, Rows = rows, Stretches = players * stretches }, true, (players, steps, world.Apart));
 		}
 		// A list takes several steps, because it takes a moment to go from one list to the next
 		var list = gpu.New();
@@ -86,18 +151,47 @@ sealed partial class GpuMaths
 			list.Run( gpu.Program( ("note", played), 3, Tile, k => Everybody( k, players, ( p, _ ) => k.Store( k.Given( 1 ), p * each + k.Given( 2 ).As( "u32" ), k.Load( t, k.Given( 0 ), p * Tile ).As( "f32" ) ) ) ), (Gpu.Up( players ) / Tile, 1, 1), value.Row( value.Out ), values.Address, (ulong)step );
 			if ( step < steps )
 			{
-				list.Run( gpu.Program( ("choose", played), 7, Tile, k => Choose( k, players, each, world.Apart ) ), (Gpu.Up( players ) / Tile, 1, 1), policy.Row( policy.Out ), choices.Address, logChances.Address, world.Chosen, (ulong)step, ++thoughts, world.Truth );
+				var separate = IndependentDraws?.Invoke() ?? 0;
+				list.Run( gpu.Program( ("choose", played, world.Enabled != 0, DrawGroup, separate != 0), 9, Tile, k => Choose( k, players, each, world.Apart, world.Enabled != 0, separate != 0 ) ), (Gpu.Up( players ) / Tile, 1, 1), policy.Row( policy.Out ), choices.Address, logChances.Address, world.Chosen, (ulong)step, ++thoughts, world.Truth, world.Enabled, separate );
 				list.Wait();
 				world.Step( list );
 			}
 			list.Wait();
 			if ( step < steps && (step + 1) % AtOnce != 0 ) continue;
+			if ( step == steps && Continuation > 0 ) ContinueSegments( list, players, steps );
 			list.Start();
-			list = gpu.New();
+			if ( step < steps ) list = gpu.New();
 		}
+	}
 
+	void ContinueSegments( Gpu.List list, int players, int steps )
+	{
+		int rows = checked(players * steps);
+		list.Wait().Run( gpu.Program( ("continue", played), 5, Tile, k => Everybody( k, rows, ( i, zero ) =>
+		{
+			var row = i + i / steps;
+			var next = row + 1;
+			k.If( (k.Load( "f32", k.Given( 0 ), row ) > 0) & k.Load( "u8", k.Given( 1 ), next ).As( "u32" ).Is( 0 ), () =>
+			{
+				var v = k.Load( "f32", k.Given( 2 ), next );
+				var r = k.Load( "f32", k.Given( 3 ), row );
+				k.Store( k.Given( 3 ), row, r + k.Number( 4 ) * v );
+			} );
+		} ) ), (Gpu.Up( rows ) / Tile, 1, 1), ended.Address, fresh.Address, values.Address, rewards.Address, Gpu.Number( Continuation ) );
+	}
+
+	/// <summary>Everybody plays for so many steps, and then it's worked out how good each of their decisions was. The next time they carry on from there, for as many steps again.</summary>
+	/// <returns>How the advantages are spread, for an <see cref="Aim"/>.</returns>
+	public (float Average, float Deviation, double Reward) Practise( ICardWorld world, int steps, float patience )
+	{
+		if ( sampling ) throw new InvalidOperationException( "Sampling only" );
+		Rollout( world, steps );
+		var (players, each) = (world.Players, steps + 1);
+		var list = gpu.New();
+		if ( BeforeReturns is not null ) { gpu.Wait(); BeforeReturns( this ); }
+		if ( OnRollout is not null ) { OnRollout( this, list ); list.Wait(); }
 		// Work back through what everybody did, to see how much better each decision went than expected: see Ppo.Judge
-		list.Run( gpu.Program( ("judge", played, patience), 6, Tile, k =>
+		list.Run( gpu.Program( ("judge", played, patience, PolicyBonus != 0, Trace), 7, Tile, k =>
 		{
 			Everybody( k, players, ( p, zero ) =>
 			{
@@ -107,17 +201,18 @@ sealed partial class GpuMaths
 				{
 					var at = k.Const( "u32", steps - 1 ) - n;
 					var (goes, worth, got) = (1 - Get( 2, at ), Get( 0, at ), Get( 1, at ));
-					running.Now = got + goes * next.Now * patience - worth + goes * running.Now * (patience * 0.95);
+					running.Now = got + goes * next.Now * patience - worth + goes * running.Now * (patience * Trace);
 					next.Now = worth;
-					k.Store( k.Given( 3 ), p * each + at, running.Now );
+					var credit = PolicyBonus == 0 ? running.Now : running.Now + Get( 6, at );
+					k.Store( k.Given( 3 ), p * each + at, credit );
 					k.Store( k.Given( 4 ), p * each + at, running.Now + worth );
-					sum.Now += running.Now;
-					squares.Now += running.Now * running.Now;
+					sum.Now += credit;
+					squares.Now += credit * credit;
 					reward.Now += got;
 				} );
 				foreach ( var (n, x) in new[] { sum, squares, reward }.Index() ) k.Store( k.Given( 5 ), p * 3 + n, x.Now );
 			} );
-		} ), (Gpu.Up( players ) / Tile, 1, 1), values.Address, rewards.Address, ended.Address, advantages.Address, returns.Address, sums.Address );
+		} ), (Gpu.Up( players ) / Tile, 1, 1), values.Address, rewards.Address, ended.Address, advantages.Address, returns.Address, sums.Address, PolicyBonus );
 		list.Start();
 		gpu.Wait();
 		var total = new double[3];
@@ -133,7 +228,7 @@ sealed partial class GpuMaths
 	void See( Gpu.List list, ICardWorld world, int step )
 	{
 		var (players, steps, apart) = played;
-		var (each, stretches, first, last, starts) = (steps + 1, steps / along, step == 0, step == steps, step % along == 0 && step < steps);
+		var (each, stretches, first, last, starts) = (steps + 1, steps / along, step == 0, step == steps, (!sampling || SaveContexts) && step % along == 0 && step < steps);
 		list.Run( gpu.Program( ("see", played, first, last, starts), 13, Tile, k =>
 		{
 			var (p, row) = (k.Group( 0 ), k.Group( 0 ) * each + k.Given( 12 ).As( "u32" ));
@@ -195,11 +290,13 @@ sealed partial class GpuMaths
 	}
 
 	/// <summary>One of each kind of choice for everybody, as likely as the network says.</summary>
-	void Choose( Kernel k, int players, int each, int apart )
+	void Choose( Kernel k, int players, int each, int apart, bool mask, bool split )
 	{
 		Everybody( k, players, ( p, zero ) =>
 		{
 			var (row, now) = (p * each + k.Given( 4 ).As( "u32" ), zero);
+			var stream = p / DrawGroup;
+			if ( split ) stream = (k.Load( "f32", k.Given( 8 ), p ) > 0).Or( p + (double)(1 << 21), stream );
 			for ( var g = 0; g < groups.Length; g++ )
 			{
 				if ( g >= ppo.Guess )
@@ -209,12 +306,20 @@ sealed partial class GpuMaths
 					continue;
 				}
 				var scores = Enumerable.Range( groupStart[g], groups[g] ).Select( o => k.Load( t, k.Given( 0 ), p * Gpu.Up( actions ) + o ).As( "f32" ) ).ToArray();
-				var (which, chance) = Pick( k, scores, Chance( k, k.Given( 5 ).As( "u32" ) * groups.Length + g, p ) );
-				now += chance.Log;
-				k.Store( k.Given( 1 ), row * groups.Length + g, which.As( "u8" ) );
+				var (which, chance) = Pick( k, scores, Chance( k, k.Given( 5 ).As( "u32" ) * groups.Length + g, stream ) );
+				var recorded = which;
+				if ( mask )
+				{
+					if ( groups[g] > 255 ) throw new ArgumentException( "Masked choices use a reserved byte." );
+					var active = k.Load( "f32", k.Given( 7 ), k.Const( "u32", g * apart ) + p ) > 0;
+					if ( !sampling ) now += active.Or( chance.Log, zero );
+					recorded = active.Or( which, k.Const( "u32", 255 ) );
+				}
+				else if ( !sampling ) now += chance.Log;
+				k.Store( k.Given( 1 ), row * groups.Length + g, recorded.As( "u8" ) );
 				k.Store( k.Given( 3 ), k.Const( "u32", g * apart ) + p, which.As( "f32" ) );
 			}
-			k.Store( k.Given( 2 ), row, now );
+			if ( !sampling ) k.Store( k.Given( 2 ), row, now );
 		} );
 	}
 }
@@ -223,7 +328,7 @@ public sealed partial class Ppo
 {
 	/// <summary>Do everything on the graphics card, for a game that's there too.</summary>
 	/// <param name="players">How many there are in the game.</param>
-	internal GpuMaths OnCard( int players ) => new( this, new Crew( 1 ), policy, value, players );
+	internal GpuMaths OnCard( int players, bool sampling = false ) => new( this, new Crew( 1 ), policy, value, players, sampling );
 }
 
 /// <summary>
@@ -236,7 +341,9 @@ sealed class GpuRival
 	readonly Gpu gpu;
 	readonly GpuNetwork network;
 	readonly int[] groups;
-	readonly int inputs, remembers, players, does;
+	readonly int inputs, remembers, players, does, stride;
+	internal int DrawGroup { get; set; } = 1;
+	internal (Gpu.Memory State, int Width, int Players) Carry => (network.Remembered, remembers * 2, players);
 	uint thoughts;
 
 	/// <param name="players">How many it plays for.</param>
@@ -244,7 +351,9 @@ sealed class GpuRival
 	{
 		(this.gpu, this.players, groups, inputs, remembers) = (gpu, players, net.Decides.Lengths, net.Sees.Total, net.Plan.Remembers);
 		does = net.Decides.TakeWhile( d => d.Name != "guess" ).Count();
-		network = new( gpu, "f16", new Network( net ), Gpu.Up( players ) );
+		var play = does > 0 && net.Plan.made[^1] is { Op: Op.Layer } last && last.Number == net.Plan.made.Count - 1 ? Temporal.Actions( net, does ) : net;
+		stride = Gpu.Up( play.Decides.Total );
+		network = new( gpu, "f16", new Network( play ), Gpu.Up( players ), inference: true );
 	}
 
 	/// <summary>Look, think and choose, for everybody it plays for.</summary>
@@ -268,15 +377,15 @@ sealed class GpuRival
 			k.If( k.Index.Is( 0 ), () => k.Store( k.Given( 3 ), p, 1 - k.Load( "f32", k.Given( 1 ), at ) ) );
 		} ), (players, 1, 1), sees, afresh, network.Row( network.Seen ), network.Goes.Address, network.Remembered.Address, 0 );
 		network.Forward( list, players, 1 );
-		list.Run( gpu.Program( (this, "choose"), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
+		list.Run( gpu.Program( (this, "choose", DrawGroup), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
 			{
-				var (start, all) = (0, groups.Sum());
+				var start = 0;
 				foreach ( var (g, size) in groups.Index() )
 				{
 					// What it guesses is no use to anybody here
 					if ( g >= does ) continue;
-					var scores = Enumerable.Range( start, size ).Select( o => k.Load( "f16", k.Given( 0 ), p * Gpu.Up( all ) + o ).As( "f32" ) ).ToArray();
-					var which = GpuMaths.Pick( k, scores, GpuMaths.Chance( k, k.Given( 2 ).As( "u32" ) * groups.Length + g, p + (double)(1 << 23) ) ).Which;
+					var scores = Enumerable.Range( start, size ).Select( o => k.Load( "f16", k.Given( 0 ), p * stride + o ).As( "f32" ) ).ToArray();
+					var which = GpuMaths.Pick( k, scores, GpuMaths.Chance( k, k.Given( 2 ).As( "u32" ) * groups.Length + g, p / DrawGroup + (double)(1 << 23) ) ).Which;
 					k.Store( k.Given( 1 ), p + ((double)g * apart + first), which.As( "f32" ) );
 					start += size;
 				}

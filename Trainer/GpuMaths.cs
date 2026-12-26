@@ -21,6 +21,7 @@ sealed partial class GpuMaths : Maths
 	readonly string t = Environment.GetEnvironmentVariable( "SANDBRAIN_EXACT" ) == "1" ? "f32" : "f16";
 	readonly Gpu gpu = Gpu.Find();
 	readonly int most;
+	readonly bool sampling;
 	readonly GpuNetwork policy, value;
 
 	/// <summary>How many stretches it takes to come out even.</summary>
@@ -36,16 +37,22 @@ sealed partial class GpuMaths : Maths
 	int turn;
 
 	/// <param name="players">How many of them have to be able to think at once, if they practise here.</param>
-	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0 ) : base( ppo, crew )
+	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0, bool sampling = false ) : base( ppo, crew )
 	{
+		if ( sampling && players < 1 )
+		{
+			gpu.Dispose();
+			throw new ArgumentOutOfRangeException( nameof( players ) );
+		}
 		// Memories go a moment at a time, so it takes a lot of stretches side by side to keep the card busy
-		most = Gpu.Up( Math.Max( 65536, players ) );
+		this.sampling = sampling;
+		most = Gpu.Up( sampling ? players : Math.Max( 65536, players ) );
 		for ( least = Tile; least * along % GpuNetwork.Least != 0; least += Tile ) { }
 		try
 		{
-			this.policy = new( gpu, t, policy, most );
-			this.value = new( gpu, t, value, most, this.policy );
-			found = gpu.Card( (long)most * Finds * 4 );
+			this.policy = new( gpu, t, policy, most, inference: sampling );
+			this.value = new( gpu, t, value, most, this.policy, inference: sampling );
+			if ( !sampling ) found = gpu.Card( (long)most * Finds * 4 );
 		}
 		catch { gpu.Dispose(); throw; }
 	}
@@ -173,6 +180,7 @@ sealed partial class GpuMaths : Maths
 	/// <param name="onlyJudge">Only learn how good things are, and go on playing the same.</param>
 	public void Learn( ReadOnlySpan<Piece> batch, Aim aim, bool onlyJudge )
 	{
+		if ( sampling ) throw new InvalidOperationException( "Sampling only" );
 		if ( !isJudged )
 		{
 			// It's only known how good each decision was since the last time anything was sent
@@ -233,6 +241,7 @@ sealed partial class GpuMaths : Maths
 		var (row, isThere) = Find( k, k.Given( 0 ), n, k.Given( 13 ).As( "u32" ) );
 		V Fact( int which ) => k.Load( "f32", k.Given( which ), row );
 		var scores = Enumerable.Range( 0, actions ).Select( o => k.Load( t, k.Given( 5 ), n * Gpu.Up( actions ) + o ).As( "f32" ) ).ToArray();
+		var valid = new V[groups.Length];
 		var (p, logs, chosen, entropies, now, unsure, guessed, second) = (new V[actions], new V[actions], new V[actions], new V[groups.Length], zero, zero, zero, zero);
 		for ( var g = 0; g < groups.Length; g++ )
 		{
@@ -248,7 +257,8 @@ sealed partial class GpuMaths : Maths
 				if ( g == ppo.Guess ) guessed += chosen[o].Or( logs[o], zero ); else if ( g > ppo.Guess ) second += chosen[o].Or( logs[o], zero ); else now += chosen[o].Or( logs[o], zero );
 			}
 			entropies[g] = entropy;
-			if ( g < ppo.Guess ) unsure += entropy;
+			valid[g] = isThere & (did < groups[g]);
+			if ( g < ppo.Guess ) unsure += valid[g].Or( entropy, zero );
 		}
 
 		// How far to push it, and which way: see Processor.Correct
@@ -258,7 +268,7 @@ sealed partial class GpuMaths : Maths
 		var push = (advantage > 0).Or( ratio > 1 + Clip, ratio < 1 - Clip ).Or( zero, -advantage * ratio );
 		for ( var g = 0; g < groups.Length; g++ )
 			for ( var o = groupStart[g]; o < groupStart[g] + groups[g]; o++ )
-				k.Store( k.Given( 7 ), n * Gpu.Up( actions ) + o, isThere.Or( g >= ppo.Guess ? (p[o] - chosen[o].Or( one, zero )) * ppo.Caring : p[o] * (k.Number( 12 ) * (logs[o] + entropies[g]) - push) + chosen[o].Or( push, zero ), zero ).As( t ) );
+				k.Store( k.Given( 7 ), n * Gpu.Up( actions ) + o, valid[g].Or( g >= ppo.Guess ? (p[o] - chosen[o].Or( one, zero )) * ppo.Caring : p[o] * (k.Number( 12 ) * (logs[o] + entropies[g]) - push) + chosen[o].Or( push, zero ), zero ).As( t ) );
 		var off = isThere.Or( k.Load( t, k.Given( 6 ), n * Tile ).As( "f32" ) - Fact( 4 ), zero );
 		k.Store( k.Given( 8 ), n * Tile, off.As( t ) );
 
@@ -269,10 +279,11 @@ sealed partial class GpuMaths : Maths
 	/// <summary>How likely they thought the right answer was, for the first <see cref="Ppo.Guess"/> and for the next.</summary>
 	public (double First, double Second) Guessed { get; private set; }
 
-	public override Findings Finish()
+	public override Findings Finish() => Statistics( true );
+	public Findings Statistics( bool readWeights = false )
 	{
-		policy.Get();
-		value.Get();
+		if ( sampling ) throw new InvalidOperationException( "Sampling only" );
+		if ( readWeights ) { policy.Get(); value.Get(); }
 		var (total, all) = (new double[Finds], gpu.Fetch<float>( found ));
 		for ( var i = 0; i < most * Finds; i++ ) total[i % Finds] += all[i];
 

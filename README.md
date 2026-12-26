@@ -190,6 +190,37 @@ A `Plan` is how a network thinks, step by step: layers, adding, multiplying, gat
 to the next. Write it once, and players think by it, practice teaches by it, and it's kept in the network's file. `Plan.Usual` is
 what they do if you don't say.
 
+### Learning when to remember
+
+`Temporal` builds ordinary `Plan` objects. Try the same observations, opponents and training budget with a plain recurrent control.
+
+| Constructor | Which state can change on a decision |
+|---|---|
+| `Feedback` | One memory feeds the next hidden layer as well as its own gate. All channels can update on every decision. |
+| `Adaptive` | A second memory receives the updated first memory. Its learned gate can be shared across channels with `joint: true`. The previous second memory can influence the first. |
+| `Clocked` | Append a pulse input of 0 or 1. The second memory changes only on 1. With `feedback: true`, a learned gate also controls how far it moves. |
+| `Conditioned` | The last input channels reach both the encoder and the output layer. The caller supplies them. |
+
+The first argument to `Clocked` excludes the pulse. `Conditioned` counts all inputs. A long retention time alone does not establish that a player learned a useful strategy. Change the memory at a fixed observation and compare what the player does and how often it wins.
+
+`Temporal.Actions(net, n)` keeps the first `n` groups when later groups are auxiliary predictions in an independent final layer. The resulting model has a different output schema. Keep the original model for resuming training.
+
+### Comparing several possible actions
+
+Allocate a single `Alternatives` for each active player. Call `Begin( thinker )`, edit the branch inputs, and use `Sample( random, temperature )` to share the control draws across proposals. `Explore` can give nonbaseline proposals an independent random stream. Inspect each `Choice` and `ScoresOf` before calling `Commit( index, thinker, actions )`. Only that branch writes to the original thinker. The game supplies the scoring method.
+
+### Training predictors
+
+Use `BatchLearner` with a stateless network and pre-scaled examples. Fill contiguous rows in `Input`, run `Predict( rows )`, put per-example loss derivatives in `OutputGradient`, then call `Update( rate )`. The trainer averages once over the rows. `Snapshot()` returns a network for the ordinary runtime. For a linear fit, add feature and target batches with `Ridge.Add` and call `Fit( penalty )`. Add a constant feature for an intercept. It is regularized too.
+
+Custom on-card trainers can call `OnCard( players, sampling: true )` and `Collect` on frozen policies. Set `SaveContexts` before the first step. Borrowed arrays can be read after completion and should be consumed before the next run. Context snapshots are taken at stretch starts. Each player has an additional final row for bootstrapping.
+
+- `Enabled` uses the layout of `Chosen`. A zero for an action group excludes it from recorded log probability, entropy and gradient. The simulator still receives the sampled control. Use this only if it is ignored in that state.
+- `PolicyBonus` adds one value per rollout row to the policy advantage, leaving critic targets intact. A bonus must include its own intended temporal credit.
+- `Trace` defaults to 0.95. `Continuation` defaults to zero. Positive continuation already includes the discount and only pays the next value when a segment ends without an episode reset. The trace stops at that boundary.
+- `DrawGroup` shares randomness across adjacent replicas. Copy all simulator and opponent state too. `IndependentDraws` can override that coupling for particular interventions.
+- `Statistics()` reads metrics and resets the counters. Request `Statistics( true )` or `Finish()` before exporting the latest parameters.
+
 ### What they're worth
 
 Senses are more to learn from than a list of the right numbers, so add them for how players behave, not to

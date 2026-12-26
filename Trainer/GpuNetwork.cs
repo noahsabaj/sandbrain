@@ -16,6 +16,7 @@ sealed class GpuNetwork
 	public const int Least = Parts * Tile;
 
 	readonly Gpu gpu;
+	readonly bool inference;
 	readonly string t;
 	readonly GpuPlan plan;
 
@@ -49,19 +50,22 @@ sealed class GpuNetwork
 	/// <param name="t">What numbers are kept as: f16 or f32. The weights, and whatever's added up or remembered, are always f32.</param>
 	/// <param name="most">How many rows can go through it at once.</param>
 	/// <param name="lender">If it sees what's on another network's mind, or what that sees if it doesn't remember anything, it can look there.</param>
-	public GpuNetwork( Gpu gpu, string t, Network net, int most, GpuNetwork lender = null )
+	public GpuNetwork( Gpu gpu, string t, Network net, int most, GpuNetwork lender = null, bool inference = false )
 	{
+		this.inference = inference;
 		(this.lender, lent) = (lender, lender?.remembers > 0 ? lender.Mind : lender is null ? null : [lender.Seen]);
-		(this.gpu, this.t, this.net, plan, remembers) = (gpu, t, net, new( net.Plan, t, most, gpu.Multiplies( t ) ? 16 : Tile ), net.Plan.Remembers);
+		(this.gpu, this.t, this.net, plan, remembers) = (gpu, t, net, new( net.Plan, t, most, gpu.Multiplies( t ) ? 16 : Tile, inference ), net.Plan.Remembers);
 		shapes = new (int, int, int, int, int)[net.Plan.Layers.Length];
 		foreach ( var (n, (from, to)) in net.Plan.Layers.Index() )
 		{
 			shapes[n] = (from, to, Gpu.Up( from ), Gpu.Up( to ), total);
 			total += (Gpu.Up( from ) + 16) * Gpu.Up( to );
 		}
-		(all, weights, mean, square, slopes, lengths) = (gpu.Card( plan.Bytes ), gpu.Card( total * 4L ), gpu.Card( total * 4L ), gpu.Card( total * 4L ), gpu.Card( total * 4L * Parts ), gpu.Card( Groups * Each * 4 ));
+		(all, weights) = (gpu.Card( plan.Bytes ), gpu.Card( total * 4L ));
+		// Frozen policies never step Adam or backpropagate. Its buffers dwarf the weights.
+		if ( !inference ) (mean, square, slopes, lengths) = (gpu.Card( total * 4L ), gpu.Card( total * 4L ), gpu.Card( total * 4L * Parts ), gpu.Card( Groups * Each * 4 ));
 		rounded = t == "f32" ? weights : gpu.Card( (long)total * Kernel.Bytes( t ) );
-		(Goes, Remembered, later) = (gpu.Card( most * 4L ), gpu.Card( most * 2L * remembers * 4 ), gpu.Card( (long)most * remembers * 4 ));
+		(Goes, Remembered, later) = (gpu.Card( most * 4L ), gpu.Card( most * 2L * remembers * 4 ), inference ? default : gpu.Card( (long)most * remembers * 4 ));
 		Set();
 	}
 
@@ -353,12 +357,10 @@ sealed class GpuNetwork
 	public void Forward( Gpu.List list, int stretches, int moments )
 	{
 		// If there's only one moment there's nobody to wait for, so it all goes at once
-		var parts = moments == 1 ? [(together ??= plan.Parts.SelectMany( p => p ).ToArray(), false)] : new[] { (plan.Parts[0], false), (plan.Parts[1], true), (plan.Parts[2], false) };
-		foreach ( var (turns, follows) in parts )
-		{
-			list.Wait();
-			Through( list, turns, stretches, moments, follows, false );
-		}
+		if ( moments == 1 )
+			Through( list.Wait(), together ??= plan.Parts.SelectMany( p => p ).ToArray(), stretches, 1, false, false );
+		else for ( int i = 0; i < plan.Parts.Length; i++ )
+			Through( list.Wait(), plan.Parts[i], stretches, moments, i == 1, false );
 		list.Wait();
 	}
 
@@ -368,6 +370,7 @@ sealed class GpuNetwork
 	/// </summary>
 	public IEnumerable<Action> Backward( Gpu.List list, int stretches, int moments )
 	{
+		if ( inference ) throw new InvalidOperationException( "Inference only" );
 		var all = stretches * moments;
 		if ( all % Least != 0 ) throw new ArgumentException( $"It takes a multiple of {Least} decisions" );
 		if ( plan.Untidy.Count > 0 || remembers > 0 ) yield return () =>
@@ -476,6 +479,12 @@ sealed class GpuNetwork
 	{
 		foreach ( var (from, to) in Pieces )
 		{
+			if ( gpu is Metal && to.At != 0 && rounded == weights )
+			{
+				gpu.Wait();
+				Arrange( from, to.As<float>(), false );
+				continue;
+			}
 			var ours = new float[to.Bytes / 4];
 			Arrange( from, ours, false );
 			gpu.Send<float>( ours, to );
@@ -487,7 +496,7 @@ sealed class GpuNetwork
 		foreach ( var (to, from) in Pieces ) Arrange( to, gpu.Fetch<float>( from ), true );
 		net.Changed();
 	}
-	IEnumerable<(float[], Gpu.Memory)> Pieces => new[] { weights, mean, square }.Select( ( m, n ) => ((float[])Theirs[n].All, m) );
+	IEnumerable<(float[], Gpu.Memory)> Pieces => (inference ? new[] { weights } : new[] { weights, mean, square }).Select( ( m, n ) => ((float[])Theirs[n].All, m) );
 
 	/// <summary>Layers are cut into tiles on the card, so they have gaps between them.</summary>
 	void Arrange( float[] theirs, Span<float> ours, bool back )

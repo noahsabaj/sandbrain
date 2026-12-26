@@ -277,7 +277,7 @@ string noCard = null; try { Gpu.Find().Dispose(); } catch ( PlatformNotSupported
 		return [.. found, .. ppo.policy.Pieces( "" ).Concat( ppo.value.Pieces( "" ) ).Select( x => x.Item2 ).OfType<float[]>(), [(float)ppo.ValueLoss, (float)ppo.Foreseen], [(float)ppo.Moved]];
 	}
 	double Off( float[][] a, float[][] b ) => a.Zip( b, ( x, y ) => Math.Sqrt( x.Zip( y, ( p, q ) => (p - (double)q) * (p - q) ).Sum() / y.Sum( q => q * (double)q ) ) ).Max();
-	Plan[] plans = noCard is null ? [Plan.Usual( [7, 6] ), Plan.Usual( sizes ), Plan.Usual( sizes, 8 ), Plan.Usual( sizes, 70, 2 ), Plan.Usual( [50, 48, 32, 6], 16 ), Plan.Usual( [90, 160, 80, 9], 48 ), Everything(), .. Enumerable.Range( 0, 12 ).Select( n => Anything( new Random( n ) ) )] : [];
+	Plan[] plans = noCard is null ? [Plan.Usual( [7, 6] ), Temporal.Clocked( 15, [32, 16], 8, 8, 6 ), Temporal.Clocked( 15, [32, 16], 8, 8, 6, true ), Temporal.Feedback( 16, 32, 16, 8, 6 ), Temporal.Adaptive( 16, [32, 16], 8, 8, 6 ), Temporal.Adaptive( 16, [32, 16], 8, 8, 6, true ), Plan.Usual( sizes ), Plan.Usual( sizes, 8 ), Plan.Usual( sizes, 70, 2 ), Plan.Usual( [50, 48, 32, 6], 16 ), Plan.Usual( [90, 160, 80, 9], 48 ), Everything(), .. Enumerable.Range( 0, 12 ).Select( n => Anything( new Random( n ) ) )] : [];
 	var off = plans.Select( p => { var right = Taught( p, false, false ); return (Exact: Off( Taught( p, true, true ), right ), Quick: Off( Taught( p, true, false ), right )); } ).DefaultIfEmpty().ToArray();
 	Check( "the graphics card teaches just what the processor does", off.All( x => x.Exact < 1e-4 && x.Quick < 0.05 ), noCard ?? $"{plans.Length} kinds of network, off by {off.Max( x => x.Exact ):0.0e+0} at most in 32 bits, and in 16 by {off.Average( x => x.Quick ):0.0e+0} usually and {off.Max( x => x.Quick ):0.0e+0} at most" );
 }
@@ -304,6 +304,8 @@ if ( noCard is null )
 	var (off, moved) = (a.Zip( b, Apart ).Max(), card.Finish().Moved); (options, got) = (options / (players * steps), got / (players * steps));
 	Check( "a game that's on the card as well is practised right", astray < 0.02 && off < 0.02 && Math.Abs( moved ) < 1e-4 && Math.Abs( options - 6 ) < 0.2 && Math.Abs( got - reward ) < 1e-4, $"{players} players, off by {astray:0.0e+0} in what they did and {off:0.0e+0} in what they learn from it, and they chose as if there were {options:0.00} options of 6" );
 }
+
+StudyChecks.Run( Check, noCard is null );
 
 // Learning whole games
 double Won( NeuralNet player, Func<int, IWorld> make, int rounds = 300 ) => Enumerable.Range( 0, rounds ).Count( r => make( 9000 + r ).Play( player, random, 0f )[0] > 0.5f ) / (double)rounds;
@@ -389,6 +391,7 @@ static Plan Anything( Random random )
 /// <summary>Players on the graphics card who watch some dials go round, and are paid by what they choose. Every so often they start afresh.</summary>
 sealed class Dials : ICardWorld
 {
+	public ulong Enabled { get; set; }
 	public const int Many = 1000, Seen = 5; readonly Gpu gpu; readonly Gpu.Memory sees, ended, chosen, rewards; int look;
 	public int Players => Many; public int Apart => Many; public ulong Sees => sees.Address; public ulong Afresh => ended.Address; public ulong Ended => ended.Address; public ulong Chosen => chosen.Address; public ulong Rewards => rewards.Address;
 	public static float At( int n, int p, int look ) => (n * 5 + p * 3 + look * 7) % 11 / 8f - 0.5f;

@@ -80,7 +80,7 @@ sealed class GpuPlan
 	/// <param name="t">What rows are kept as: f16 or f32. Whatever goes round with a memory is always f32, since that can change by very little at a time.</param>
 	/// <param name="most">How many rows can go through it at once.</param>
 	/// <param name="along">In what steps a table can be gone along.</param>
-	public GpuPlan( Plan plan, string t, int most, int along )
+	public GpuPlan( Plan plan, string t, int most, int along, bool inference = false )
 	{
 		var (made, last) = (plan.made, plan.made.FindLastIndex( e => e.Op < Op.Recall ));
 		var (own, (waits, leads), turns) = (plan.Own.ToList(), Plan.Order( made ), new int[made.Count]);
@@ -187,6 +187,12 @@ sealed class GpuPlan
 			if ( (rooms != Values || !Things[id].Repeats) && rooms.TryAdd( id, bytes ) ) bytes += (long)Gpu.Up( Things[id].Size ) * most * Kernel.Bytes( Type( rooms, id ) );
 		}
 		foreach ( var id in Things.Where( x => x.IsRow ).Select( x => x.Id ).Concat( all.SelectMany( r => r ).SelectMany( r => r.From ).Select( f => f.Of ) ) ) Make( Values, id );
+		// A frozen network only needs the forward activations. No gradient workspace or reverse schedule.
+		if ( inference )
+		{
+			Bytes = bytes;
+			return;
+		}
 		Make( Wrongs, Out.Of );
 		var blames = new List<(Run By, Block Of)>();
 		foreach ( var r in all.Reverse().SelectMany( r => r.Reverse() ) )

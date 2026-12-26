@@ -95,6 +95,13 @@ abstract unsafe class Gpu : IDisposable
 	public void Send<T>( ReadOnlySpan<T> from, Memory to ) where T : unmanaged
 	{
 		Wait();
+		if ( this is Metal && to.At != 0 )
+		{
+			var data = to.As<T>();
+			from.CopyTo( data );
+			data[from.Length..].Clear();
+			return;
+		}
 		var through = There( to.Bytes );
 		from.CopyTo( through.As<T>() );
 		Move( New(), through.Address, to.Address, to.Bytes ).Start();
@@ -103,6 +110,7 @@ abstract unsafe class Gpu : IDisposable
 	}
 	public T[] Fetch<T>( Memory from ) where T : unmanaged
 	{
+		if ( this is Metal && from.At != 0 ) { Wait(); return from.As<T>().ToArray(); }
 		var through = Back( from.Bytes );
 		Move( New(), from.Address, through.Address, from.Bytes ).Start();
 		Wait();

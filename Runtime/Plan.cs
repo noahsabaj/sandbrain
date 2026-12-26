@@ -110,9 +110,12 @@ public sealed class Plan
 	/// <summary>What's on its mind now, which it remembers. Each number has a gate, from 0 to keep it to 1 to replace it with something new.</summary>
 	/// <param name="recalled">What it remembered.</param>
 	/// <param name="from">What to go on from. That's the same, unless there's a reason to forget some of it.</param>
-	public Block Rethink( Block seen, Block recalled, Block from )
+	public Block Rethink( Block seen, Block recalled, Block from ) => Rethink( seen, recalled, from, default );
+
+	/// <summary>Use an additional input to the gate and proposal, such as another memory with a different time scale.</summary>
+	public Block Rethink( Block seen, Block recalled, Block from, Block context )
 	{
-		var change = Layer( [seen, from], recalled.Length * 2 );
+		var change = Layer( context.Length == 0 ? [seen, from] : [seen, from, context], recalled.Length * 2 );
 		var (gate, idea) = (change[..recalled.Length], change[recalled.Length..]);
 		var now = Blend( from, Tanh( idea ), Sigmoid( gate ) );
 		Remember( recalled, now );
@@ -207,6 +210,8 @@ public sealed class Plan
 
 	/// <summary>How long each row of numbers is, and the size of every layer.</summary>
 	internal int[] Rows => Arrange().rows;
+	internal int[] SumSizes => Arrange().sumSizes;
+	int[] sumSizes;
 	internal (int From, int To)[] Layers => Arrange().layers;
 	int[] rows;
 	(int, int)[] layers;
@@ -229,15 +234,26 @@ public sealed class Plan
 	}
 
 	/// <summary>How much there is to remember, what's on their mind, and what they decide. The last two are always a whole row.</summary>
-	public int Remembers => made.Where( e => e.Op == Op.Recall ).Sum( e => e.Size );
+	public int Remembers
+	{
+		get
+		{
+			int n = 0;
+			foreach ( var e in made ) if ( e.Op == Op.Recall ) n += e.Size;
+			return n;
+		}
+	}
 	internal int Recalled => made.FindIndex( e => e.Op == Op.Recall );
 	internal Block Mind { get { Arrange(); return mind; } }
 	internal Block Out { get { Arrange(); return output; } }
 	Block mind, output;
 
-	Plan Arrange()
+	// Compiling has local functions that capture variables. Keep the cache hit out of that scope,
+	// otherwise inspecting the already-compiled graph creates a closure on every inference.
+	Plan Arrange() => steps is null ? Compile() : this;
+
+	Plan Compile()
 	{
-		if ( steps is not null ) return this;
 		var made = this.made.ToList();
 		bool Is( int i, Op op ) => made[i].Op == op;
 		var (last, own) = (made.FindLastIndex( e => e.Op < Op.Recall ), Own);
@@ -303,6 +319,10 @@ public sealed class Plan
 		rows = made.Select( ( e, i ) => where[i].Of == i ? Length( i ) : 0 ).ToArray();
 		layers = own.Select( i => (made[i].From.Sum( x => x.Length ), made[i].Size) ).ToArray();
 		kept = made.Where( e => e.Op == Op.Remember ).Select( e => (At( e.From[0] ), At( e.From[1] )) ).ToArray();
+		sumSizes = new int[use];
+		foreach ( var part in all )
+			foreach ( var s in part )
+				if ( s.Starts ) sumSizes[s.Use] = (s.To.Length + 15) / 16 * 4;
 		steps = all.Select( x => x.ToArray() ).ToArray();
 		return this;
 	}
