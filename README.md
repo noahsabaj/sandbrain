@@ -203,7 +203,9 @@ what they do if you don't say.
 
 The first argument to `Clocked` excludes the pulse. `Conditioned` counts all inputs. A long retention time alone does not establish that a player learned a useful strategy. Change the memory at a fixed observation and compare what the player does and how often it wins.
 
-`Temporal.Actions(net, n)` keeps the first `n` groups when later groups are auxiliary predictions in an independent final layer. The resulting model has a different output schema. Keep the original model for resuming training.
+`Temporal.Actions(net, n)` keeps the first `n` groups when later groups are auxiliary predictions in an independent final layer. The resulting model has a different output schema. Keep the original model for resuming training. `Temporal.SelectOutputs(source, outputs, rows)` keeps the specified logit rows in the requested order. This allows a network that predicts a large next state to deploy only its conditional scores.
+
+Both graphics backends share identical generated programs within one device. The source comparison includes the workgroup shape and exact-math setting. Up to 4 MiB of comparison data is retained per device.
 
 ### Comparing several possible actions
 

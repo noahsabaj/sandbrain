@@ -43,13 +43,21 @@ static class StudyChecks
 		var all = new NeuralNet( [9, 16, 8], 31, 8 ).Taught( [9], [3, 2, 3] );
 		var a1 = new Thinker( all );
 		var a2 = new Thinker( Temporal.Actions( all, 2 ) );
+		var selected = Temporal.SelectOutputs( all, [("chosen rows", 3)], [7, 0, 3] );
+		var sparse = new Thinker( selected );
+		bool matches = true;
 		var same = true;
 		for ( int t = 0; t < 32; t++ )
 		{
-			a1.Input[3] = a2.Input[3] = t * .017f;
+			a1.Input[3] = a2.Input[3] = sparse.Input[3] = t * .017f;
+			sparse.Think();
 			same &= a1.Think().Take( 5 ).SequenceEqual( a2.Think() ) && a1.Remembered.SequenceEqual( a2.Remembered );
+			matches &= sparse.Output.SequenceEqual( new[] { a1.Output[7], a1.Output[0], a1.Output[3] } ) && sparse.Remembered.SequenceEqual( a1.Remembered );
 		}
 		check( "deleting prediction heads preserves every control", same, "32 recurrent steps" );
+		bool outside = false;
+		try { Temporal.SelectOutputs( all, [1], [8] ); } catch ( ArgumentOutOfRangeException ) { outside = true; }
+		check( "exported noncontiguous logits keep their exact order and memory", matches && outside, "7, 0, 3 selected, index 8 rejected" );
 		var readout = new Ridge( 2, 2 );
 		readout.Add( [1, 0, 0, 1], [2, 3, -3, 4] );
 		readout.Add( [1, 0, 0, 1], [2, 3, -3, 4] );

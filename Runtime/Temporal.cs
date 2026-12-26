@@ -75,14 +75,29 @@ public static class Temporal
 		var parts = source.Decides.Take( groups ).ToArray();
 		if ( parts.Length != groups || groups < 1 ) throw new ArgumentOutOfRangeException( nameof( groups ) );
 		if ( groups == source.Decides.Count() ) return source;
+		return SelectOutputs( source, [.. parts], Enumerable.Range( 0, parts.Sum( p => p.Length ) ).ToArray() );
+	}
+
+	/// <summary>Export a subset or permutation of the independent final layer. Each entry in
+	/// rows is an original logit index, in the order specified by the replacement output schema.</summary>
+	public static NeuralNet SelectOutputs( NeuralNet source, Parts outputs, ReadOnlySpan<int> rows )
+	{
+		if ( rows.Length < 1 || rows.Length != outputs.Total ) throw new ArgumentException( "Supply a row for every new score." );
 		var plan = Plan.From( source.Plan.ToString(), source.Plan.Words );
 		var last = plan.made[^1];
 		if ( last.Op != Op.Layer || last.Number != plan.made.Count - 1 ) throw new ArgumentException( "Expected an independent final layer." );
-		int outputs = parts.Sum( p => p.Length );
-		plan.made[^1] = last with { Size = outputs };
-		var keep = source.GetParameters();
-		int drop = (last.Size - outputs) * (source.Layers[^1].From + 1);
-		Array.Copy( keep, keep.Length - last.Size, keep, keep.Length - drop - outputs, outputs );
-		return new NeuralNet( plan, keep[..^drop] ).Taught( source.Sees, [.. parts], source.Rules ).Taking( source.Middle, source.Spread );
+		foreach ( int r in rows ) if ( (uint)r >= last.Size ) throw new ArgumentOutOfRangeException( nameof( rows ) );
+		plan.made[^1] = last with { Size = rows.Length };
+		var weights = source.GetParameters();
+		int width = source.Layers[^1].From;
+		int start = weights.Length - last.Size * (width + 1);
+		var kept = new float[checked(start + rows.Length * (width + 1))];
+		Array.Copy( weights, kept, start );
+		for ( int i = 0; i < rows.Length; i++ )
+		{
+			Array.Copy( weights, start + rows[i] * width, kept, start + i * width, width );
+			kept[kept.Length - rows.Length + i] = weights[weights.Length - last.Size + rows[i]];
+		}
+		return new NeuralNet( plan, kept ).Taught( source.Sees, outputs, source.Rules ).Taking( source.Middle, source.Spread );
 	}
 }
