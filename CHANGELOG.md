@@ -3,7 +3,7 @@
 s&brain follows [semantic versioning](https://semver.org). It's still 0.x, so a new minor version (0.**3**.0) can
 change how things are used, and a patch (0.3.**1**) never does. After updating, run `install.sh` on your game again.
 
-## 0.5.0 (not released yet)
+## 0.5.0 (25 December 2026)
 
 What a network knows and somebody who's thinking with it are now two things, a game to practise in is one method, and networks know what
 they were taught. Players trained with 0.4.0 have to be converted once. A few names have changed: see the end.
@@ -14,7 +14,7 @@ they were taught. Players trained with 0.4.0 have to be converted once. A few na
   them in a published game by itself. `NeuralNet.Load( bytes )` takes one from anywhere. The layout is safetensors.
 - **Names for what's seen and decided:** `Choices => [("walk", 5), ("jump", 2)]` and `see.Add( "coin", … )`. They're optional.
 - **`Plan`:** other ways to think, described step by step. Layers that add to what's there, loops, normalising, softmax and other memories all work, in the game and in
-  practice, from the one description. Every step knows how to be worked back through, so there are no gradients to write.
+  practice, from the one description. Every step knows how to be worked back through, so there are no gradients to write. `Hidden` makes several plain layers at once.
 - **`Rules`:** the version of your game's rules, for when they've changed so much that everybody has to be trained again.
 - **Learning on the graphics card:** `Graphics = true` in `PpoSettings`, on a Mac or a PC. It's for large networks, and any `Plan` works.
 - `install.sh` takes the names of the parts you want, and can put the trainer in your game as well.
