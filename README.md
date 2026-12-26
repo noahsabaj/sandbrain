@@ -354,6 +354,16 @@ It's a shell script, so on Windows run it from Git Bash or WSL.
 - **It's young.** Until version 1.0, names may change from one minor version to the next. [CHANGELOG.md](CHANGELOG.md)
   says what's different.
 
+### Memory and attention experiments
+
+`Plastic.Programmed` gives each feedback value a learned write gate and a way to change the weights applied to the current features. All channels can update at every call. They start with the same bias. A bias of zero does not guarantee that they develop different time scales. Test the trained network before relying on that behavior.
+
+`Attention.Read` has no recurrent activations. Supply one current observation and a list of earlier observations with one recency feature per entry. A shared layer encodes each old record as a key and a value. The query comes from the current observation. The caller owns the record buffer and must clear it between independent games.
+
+`Ppo.GrowFeedback` takes a full checkpoint and a compatible larger feedback plan. It transfers controls, the value network, input scaling and matching optimizer state. A modulated readout can grow from an ordinary feedback readout. The optional logit row map can initialize one joint action from the product of existing independent choices. Only one-to-one copies keep their original optimizer moments. Validate the probabilities before continuing training.
+
+`Plastic.Gate` writes a conditional correction into an independent last layer. Supply a projection of its existing features or the concatenation of the scaled input and those features, an intercept and one change per output. The new projection is passed through a sigmoid and multiplied by that direction. The original actor is unchanged. Keep a separate training checkpoint and verify the packaged result against fresh games.
+
 ### Standalone CPU evaluation
 
 Programs built with the trainer use 256-bit fused multiply-add on supported x86 CPUs for one player at a time. The weights stay in their existing layout. The wider calculation keeps the four partial sums and the same addition order as the portable game code. It has no effect on the GPU trainer, four-player batches or the model file. Programs that include only the runtime use the portable calculation.

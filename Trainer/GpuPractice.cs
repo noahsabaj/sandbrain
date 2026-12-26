@@ -351,7 +351,7 @@ public sealed partial class Ppo
 {
 	/// <summary>Do everything on the graphics card, for a game that's there too.</summary>
 	/// <param name="players">How many there are in the game.</param>
-	internal GpuMaths OnCard( int players, bool sampling = false ) => new( this, new Crew( 1 ), policy, value, players, sampling );
+	internal GpuMaths OnCard( int players, bool sampling = false, int workspace = 65536 ) => new( this, new Crew( 1 ), policy, value, players, sampling, workspace );
 }
 
 /// <summary>

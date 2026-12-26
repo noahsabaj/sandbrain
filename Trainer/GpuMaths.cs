@@ -37,7 +37,7 @@ sealed partial class GpuMaths : Maths
 	int turn;
 
 	/// <param name="players">How many of them have to be able to think at once, if they practise here.</param>
-	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0, bool sampling = false ) : base( ppo, crew )
+	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0, bool sampling = false, int workspace = 65536 ) : base( ppo, crew )
 	{
 		if ( sampling && players < 1 )
 		{
@@ -46,8 +46,11 @@ sealed partial class GpuMaths : Maths
 		}
 		// Memories go a moment at a time, so it takes a lot of stretches side by side to keep the card busy
 		this.sampling = sampling;
-		most = Gpu.Up( sampling ? players : Math.Max( 65536, players ) );
 		for ( least = Tile; least * along % GpuNetwork.Least != 0; least += Tile ) { }
+		if ( workspace < 1 || workspace > int.MaxValue / 2 ) { gpu.Dispose(); throw new ArgumentOutOfRangeException( nameof( workspace ) ); }
+		// The practice path can process a large minibatch a slice at a time. In particular
+		// there is no need for 65,536 copies of a long attention context for a 4K batch.
+		most = Gpu.Up( sampling ? players : Math.Max( Math.Max( least * along, players ), workspace ) );
 		try
 		{
 			this.policy = new( gpu, t, policy, most, inference: sampling );

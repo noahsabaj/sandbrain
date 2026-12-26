@@ -37,6 +37,7 @@ static class StudyChecks
 	public static void Run( Action<string, bool, string> check, bool gpu )
 	{
 		CheckInputs( check );
+		PlasticChecks.Run( check );
 		foreach ( var coupled in new[] { false, true } )
 		{
 			var plan = Temporal.Clocked( 15, [32, 16], 8, 8, 6, coupled );

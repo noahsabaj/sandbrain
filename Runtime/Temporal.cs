@@ -12,12 +12,17 @@ public static class Temporal
 	{
 		if ( observations < 1 || first < 1 || second < 1 || memory < 1 || outputs < 1 ) throw new ArgumentOutOfRangeException();
 		var plan = new Plan( observations, $"recurrent feedback, hidden {first} and {second}, memory {memory}" );
-		var x = plan.Tanh( plan.Layer( plan.Seen, first ) );
-		var previous = plan.Recall( memory );
-		var features = plan.Tanh( plan.Layer( [x, previous], second ) );
+		var (features, previous) = FeedbackInputs( plan, first, second, memory );
 		var now = plan.Rethink( features, previous, previous );
 		plan.Layer( plan.Join( features, now ), outputs );
 		return plan;
+	}
+
+	internal static (Block Features, Block Previous) FeedbackInputs( Plan plan, int first, int second, int memory )
+	{
+		var encoded = plan.Tanh( plan.Layer( plan.Seen, first ) );
+		var previous = plan.Recall( memory );
+		return (plan.Tanh( plan.Layer( [encoded, previous], second ) ), previous);
 	}
 
 	/// <summary>Shared encoder and fast memory. The slower state is replaced only on a pulse in the last input. No new file-format operations.</summary>
