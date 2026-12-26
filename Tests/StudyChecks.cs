@@ -4,8 +4,39 @@ using Sandbrain;
 
 static class StudyChecks
 {
+	static void CheckInputs( Action<string, bool, string> check )
+	{
+		var random = new Random( 7813 );
+		float Number() => random.NextSingle() * 2 - 1;
+		System.Numerics.Vector4[] Vectors( int count ) => Enumerable.Range( 0, count )
+			.Select( _ => new System.Numerics.Vector4( Number(), Number(), Number(), Number() ) ).ToArray();
+		int cases = 0;
+		bool equal = true;
+		foreach ( int outputs in new[] { 16, 48, 640 } )
+		foreach ( int inputs in new[] { 1, 7, 16, 97, 194, 832 } )
+		{
+			var weights = Vectors( outputs / 4 * inputs );
+			var x = Enumerable.Range( 0, inputs ).Select( _ => Number() ).ToArray();
+			var a = Vectors( outputs / 4 ); var b = a.ToArray();
+			// Include partial rows and accumulated results from earlier pieces of a joined layer.
+			for ( int i = 0; i < 13; i++ )
+			{
+				int first = i == 0 ? 0 : random.Next( inputs );
+				int count = i == 0 ? inputs : random.Next( inputs - first + 1 );
+				Fast.AddFour( x.AsSpan( first, count ), weights, first, inputs, a );
+				Fast.AddInputs( x.AsSpan( first, count ), weights, first, inputs, b );
+				equal &= System.Runtime.InteropServices.MemoryMarshal.AsBytes( a.AsSpan() )
+					.SequenceEqual( System.Runtime.InteropServices.MemoryMarshal.AsBytes( b.AsSpan() ) );
+				cases++;
+			}
+		}
+		bool wide = System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated && System.Runtime.Intrinsics.X86.Fma.IsSupported;
+		check( "single-player sums match the portable runtime", equal, $"{cases} exact comparisons, x86 FMA path {wide}" );
+	}
+
 	public static void Run( Action<string, bool, string> check, bool gpu )
 	{
+		CheckInputs( check );
 		foreach ( var coupled in new[] { false, true } )
 		{
 			var plan = Temporal.Clocked( 15, [32, 16], 8, 8, 6, coupled );

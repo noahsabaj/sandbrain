@@ -32,7 +32,7 @@ struct Sixteen
 /// The sums that thinking is made of. Weights are kept in the order they're used: sixteen outputs at a time, and for those, their
 /// weights from every input in turn.
 /// </summary>
-static class Fast
+static partial class Fast
 {
 	/// <summary>A number that's usually small, and now and then not, either way.</summary>
 	public static float Unsteady( Random luck ) => MathF.Sqrt( -2f * MathF.Log( 1f - luck.NextSingle() * 0.99999f ) ) * MathF.Cos( MathF.Tau * luck.NextSingle() );
@@ -44,6 +44,16 @@ static class Fast
 	/// <param name="first">Which of the layer's inputs these start at.</param>
 	/// <param name="inputs">How many it has altogether.</param>
 	public static void AddInputs( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum )
+	{
+		bool handled = false;
+		TryWide( x, weight, first, inputs, sum, ref handled );
+		if ( !handled ) AddFour( x, weight, first, inputs, sum );
+	}
+
+	// Calls disappear when only the portable runtime is compiled, as in s&box.
+	static partial void TryWide( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum, ref bool handled );
+
+	internal static void AddFour( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum )
 	{
 		for ( var b = 0; b < sum.Length; b += 4 )
 		{

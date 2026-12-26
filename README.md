@@ -354,6 +354,10 @@ It's a shell script, so on Windows run it from Git Bash or WSL.
 - **It's young.** Until version 1.0, names may change from one minor version to the next. [CHANGELOG.md](CHANGELOG.md)
   says what's different.
 
+### Standalone CPU evaluation
+
+Programs built with the trainer use 256-bit fused multiply-add on supported x86 CPUs for one player at a time. The weights stay in their existing layout. The wider calculation keeps the four partial sums and the same addition order as the portable game code. It has no effect on the GPU trainer, four-player batches or the model file. Programs that include only the runtime use the portable calculation.
+
 ## Tests
 
     dotnet run -c Release --project Tests
