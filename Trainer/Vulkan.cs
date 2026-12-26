@@ -142,11 +142,15 @@ sealed unsafe class Vulkan : Gpu
 	void AtTheEnd( object sender, EventArgs e ) => Dispose();
 	public override bool Multiplies( string t ) => tensor && t == "f16";
 
+	int closed;
 	public override void Dispose()
 	{
+		if ( System.Threading.Interlocked.Exchange( ref closed, 1 ) != 0 ) return;
 		AppDomain.CurrentDomain.ProcessExit -= AtTheEnd;
 		Wait();
 		foreach ( var p in compiled ) Tell( "vkDestroyPipeline", device, p );
+		compiled.Clear();
+		ClearPrograms();
 		foreach ( var m in memories.ToArray() ) Free( m );
 		Tell( "vkDestroyPipelineLayout", device, layout );
 		Tell( "vkDestroyCommandPool", device, pool );
@@ -208,12 +212,20 @@ sealed unsafe class Vulkan : Gpu
 	protected override nint Compile( Kernel k )
 	{
 		var words = ((Spirv)k).Words();
+		// The workgroup shape and argument layout are already encoded in the SPIR-V.
+		var bytes = MemoryMarshal.AsBytes( words.AsSpan() );
+		var known = AlreadyCompiled( bytes, 0, k.Exactly, out var key );
+		if ( known != 0 ) return known;
 		fixed ( uint* w = words )
 		{
 			var module = Make( "vkCreateShaderModule", device, Of( 16, 0L, 0, words.Length * 4L, (nint)w ) );
 			nint made = 0;
-			Do( "vkCreateComputePipelines", device, 0, 1, Of( 29, 0L, 0, 18L, 0L, 0, 32, module, Text( "main" ), 0L, layout, 0L, 0, 0 ), 0, (nint)(&made) );
-			Tell( "vkDestroyShaderModule", device, module );
+			try
+			{
+				Do( "vkCreateComputePipelines", device, 0, 1, Of( 29, 0L, 0, 18L, 0L, 0, 32, module, Text( "main" ), 0L, layout, 0L, 0, 0 ), 0, (nint)(&made) );
+			}
+			finally { Tell( "vkDestroyShaderModule", device, module ); }
+			RecordProgram( key, bytes, made );
 			compiled.Add( made );
 			return made;
 		}

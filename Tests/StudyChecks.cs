@@ -102,6 +102,7 @@ static class StudyChecks
 		check( "inference skips the backward workspace", frozen.Bytes < train.Bytes && frozen.Wrongs.Count == 0 && train.Values.All( x => frozen.Values[x.Key] == x.Value ), $"{train.Bytes} -> {frozen.Bytes} bytes" );
 		if ( gpu )
 		{
+			TestPipelines( check );
 			TestMasks( check );
 			TestReference( check );
 			TestRollouts( check );
@@ -176,6 +177,31 @@ static class StudyChecks
 		var flags = gpu.Card( Dials.Many * 8L );
 		gpu.Send<float>( Enumerable.Range( 0, Dials.Many * 2 ).Select( i => i < Dials.Many ? 1f : 0f ).ToArray(), flags );
 		return new Dials( gpu ) { Enabled = flags.Address };
+	}
+
+	static void TestPipelines( Action<string, bool, string> check )
+	{
+		using var gpu = Gpu.Find();
+		var buffer = gpu.Card( Gpu.Tile * 4 );
+		int requests = 0;
+		nint Fill( string key, int count, int value ) => gpu.Program( key, 1, count, k =>
+		{
+			requests++;
+			k.Store( k.Given( 0 ), k.Index, k.Const( "f32", value ) );
+		} );
+		var a = Fill( "first", 64, 3 );
+		var b = Fill( "second", 64, 3 );
+		var c = Fill( "second", 32, 3 );
+		var d = Fill( "different value", 64, 5 );
+		_ = Fill( "first", 64, 3 );
+		check( "identical programs share a device pipeline", requests == 4 && a == b && gpu.Reused == 1 && gpu.Compiled == 3,
+			$"{requests} generated, {gpu.Compiled} compiled, {gpu.Reused} reused" );
+		var list = gpu.New();
+		list.Run( d, (1, 1, 1), buffer.Address ).Wait().Run( c, (1, 1, 1), buffer.Address ).Start();
+		var values = gpu.Fetch<float>( buffer );
+		check( "a workgroup size or constant cannot alias a different program",
+			values.Take( 32 ).All( x => x == 3f ) && values.Skip( 32 ).Take( 32 ).All( x => x == 5f ), $"{values[0]}, {values[31]}, {values[32]}, {values[63]}" );
+		gpu.Dispose(); // The closing using statement must be safe as well.
 	}
 
 	static void TestReference( Action<string, bool, string> check )

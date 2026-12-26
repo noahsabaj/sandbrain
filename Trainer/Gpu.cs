@@ -65,7 +65,39 @@ abstract unsafe class Gpu : IDisposable
 
 	protected abstract Kernel Write( int gives, int together );
 	protected abstract nint Compile( Kernel k );
-	readonly Dictionary<object, nint> programs = new();
+	readonly Dictionary<(object Label, int Arguments, int Threads), nint> programs = new();
+
+	// A different policy, optimizer or opponent often emits exactly the same native program.
+	// Reuse only within this device. The driver owns one handle for the whole lifetime of the GPU.
+	const int SourceBudget = 4 * 1024 * 1024;
+	int stored;
+	readonly Dictionary<(int Hash, int Width, bool Exact), (byte[] Code, nint Handle)> emitted = new();
+	internal int Reused { get; private set; }
+	internal int Compiled => programs.Count - Reused;
+
+	protected nint AlreadyCompiled( ReadOnlySpan<byte> source, int width, bool exact, out (int, int, bool) key )
+	{
+		var hash = new HashCode();
+		hash.AddBytes( source );
+		key = (hash.ToHashCode(), width, exact);
+		if ( !emitted.TryGetValue( key, out var entry ) || !source.SequenceEqual( entry.Code ) ) return 0;
+		Reused++;
+		return entry.Handle;
+	}
+
+	protected void RecordProgram( (int, int, bool) key, ReadOnlySpan<byte> source, nint handle )
+	{
+		if ( handle == 0 || source.Length > SourceBudget - stored || emitted.ContainsKey( key ) ) return;
+		emitted.Add( key, (source.ToArray(), handle) );
+		stored += source.Length;
+	}
+
+	protected void ClearPrograms()
+	{
+		programs.Clear();
+		emitted.Clear();
+		stored = Reused = 0;
+	}
 
 	/// <summary>A program, which is written the first time it's wanted.</summary>
 	/// <param name="which">Something that tells it from all the others.</param>
@@ -73,10 +105,11 @@ abstract unsafe class Gpu : IDisposable
 	/// <param name="together">How many go through it together.</param>
 	public nint Program( object which, int gives, int together, Action<Kernel> write )
 	{
-		if ( programs.TryGetValue( which, out var program ) ) return program;
+		var key = (which, gives, together);
+		if ( programs.TryGetValue( key, out var program ) ) return program;
 		var k = Write( gives, together );
 		write( k );
-		return programs[which] = Compile( k );
+		return programs[key] = Compile( k );
 	}
 
 	/// <summary>A number to give to a program, that isn't a whole one.</summary>

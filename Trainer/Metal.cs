@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace Sandbrain;
@@ -17,15 +18,14 @@ sealed unsafe class Metal : Gpu
 	[DllImport( ObjC, EntryPoint = "objc_msgSend" )] static extern void Send( nint to, nint what, Size groups, Size each );
 	record struct Size( long X, long Y, long Z );
 
-	static readonly Dictionary<string, nint> selectors = new();
-	static nint Named( string name ) => selectors.TryGetValue( name, out var s ) ? s : selectors[name] = sel_registerName( name );
+	static readonly ConcurrentDictionary<string, nint> selectors = new();
+	static nint Named( string name ) => selectors.GetOrAdd( name, static n => sel_registerName( n ) );
 	static nint Tell( nint to, string what, nint a = 0, nint b = 0, nint c = 0 ) => Send( to, Named( what ), a, b, c );
 	static nint Text( string s )
 	{
 		var bytes = Marshal.StringToCoTaskMemUTF8( s );
-		var text = Tell( objc_getClass( "NSString" ), "stringWithUTF8String:", bytes );
-		Marshal.FreeCoTaskMem( bytes );
-		return text;
+		try { return Tell( objc_getClass( "NSString" ), "stringWithUTF8String:", bytes ); }
+		finally { Marshal.FreeCoTaskMem( bytes ); }
 	}
 	static string Said( nint wrong ) => Marshal.PtrToStringUTF8( Tell( Tell( wrong, "localizedDescription" ), "UTF8String" ) );
 
@@ -44,11 +44,19 @@ sealed unsafe class Metal : Gpu
 		Tell( queue, "addResidencySet:", near );
 	}
 	public override bool Multiplies( string t ) => true;
+	bool closed;
 	public override void Dispose()
 	{
-		Wait();
-		foreach ( var m in memories.ToArray() ) Free( m );
-		foreach ( var x in new List<nint>( together.Keys ) { near, queue, device } ) Tell( x, "release" );
+		if ( closed ) return;
+		closed = true;
+		try { Wait(); }
+		finally
+		{
+			foreach ( var m in memories.ToArray() ) Free( m );
+			foreach ( var x in new List<nint>( together.Keys ) { near, queue, device } ) Tell( x, "release" );
+			together.Clear();
+			ClearPrograms();
+		}
 	}
 
 	readonly List<Memory> memories = new();
@@ -75,17 +83,35 @@ sealed unsafe class Metal : Gpu
 	protected override Kernel Write( int gives, int together ) => new MetalText( together );
 	protected override nint Compile( Kernel k )
 	{
+		var text = k.ToString();
+		var bytes = MemoryMarshal.AsBytes( text.AsSpan() );
+		int threads = ((MetalText)k).Together;
+		var known = AlreadyCompiled( bytes, threads, k.Exactly, out var key );
+		if ( known != 0 ) return known;
 		var pool = objc_autoreleasePoolPush();
-		nint wrong = 0, how = Tell( Tell( objc_getClass( "MTLCompileOptions" ), "alloc" ), "init" );
-		Tell( how, "setLanguageVersion:", 4 << 16 );
-		if ( k.Exactly ) Tell( how, "setMathMode:", 0 );
-		var library = Tell( device, "newLibraryWithSource:options:error:", Text( k.ToString() ), how, (nint)(&wrong) );
-		var program = library == 0 ? 0 : Tell( device, "newComputePipelineStateWithFunction:error:", Tell( Tell( library, "newFunctionWithName:", Text( "run" ) ), "autorelease" ), (nint)(&wrong) );
-		if ( program == 0 ) throw new InvalidOperationException( Said( wrong ) );
-		foreach ( var x in new[] { how, library } ) Tell( x, "release" );
-		objc_autoreleasePoolPop( pool );
-		together[program] = ((MetalText)k).Together;
-		return program;
+		nint wrong = 0, how = 0, library = 0, function = 0;
+		try
+		{
+			how = Tell( Tell( objc_getClass( "MTLCompileOptions" ), "alloc" ), "init" );
+			Tell( how, "setLanguageVersion:", 4 << 16 );
+			if ( k.Exactly ) Tell( how, "setMathMode:", 0 );
+			library = Tell( device, "newLibraryWithSource:options:error:", Text( text ), how, (nint)(&wrong) );
+			if ( library == 0 ) throw new InvalidOperationException( Said( wrong ) );
+			function = Tell( library, "newFunctionWithName:", Text( "run" ) );
+			if ( function == 0 ) throw new InvalidOperationException( "Compiled Metal kernel has no entry point." );
+			var program = Tell( device, "newComputePipelineStateWithFunction:error:", function, (nint)(&wrong) );
+			if ( program == 0 ) throw new InvalidOperationException( Said( wrong ) );
+			together[program] = threads;
+			RecordProgram( key, bytes, program );
+			return program;
+		}
+		finally
+		{
+			if ( function != 0 ) Tell( function, "release" );
+			if ( library != 0 ) Tell( library, "release" );
+			if ( how != 0 ) Tell( how, "release" );
+			objc_autoreleasePoolPop( pool );
+		}
 	}
 
 	sealed class Lines : List
@@ -121,9 +147,12 @@ sealed unsafe class Metal : Gpu
 	public override List New() => new Lines( this );
 	protected override void Finish( nint list )
 	{
-		Tell( list, "waitUntilCompleted" );
-		var wrong = Tell( list, "error" );
-		if ( wrong != 0 ) throw new InvalidOperationException( $"The graphics chip can't go on: {Said( wrong )}" );
-		Tell( list, "release" );
+		try
+		{
+			Tell( list, "waitUntilCompleted" );
+			var wrong = Tell( list, "error" );
+			if ( wrong != 0 ) throw new InvalidOperationException( $"The graphics chip can't go on: {Said( wrong )}" );
+		}
+		finally { Tell( list, "release" ); }
 	}
 }
