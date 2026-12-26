@@ -211,7 +211,7 @@ Allocate a single `Alternatives` for each active player. Call `Begin( thinker )`
 
 ### Training predictors
 
-Use `BatchLearner` with a stateless network and pre-scaled examples. Fill contiguous rows in `Input`, run `Predict( rows )`, put per-example loss derivatives in `OutputGradient`, then call `Update( rate )`. The trainer averages once over the rows. `Snapshot()` returns a network for the ordinary runtime. For a linear fit, add feature and target batches with `Ridge.Add` and call `Fit( penalty )`. Add a constant feature for an intercept. It is regularized too.
+Use `BatchLearner` with a stateless network and pre-scaled examples. Fill contiguous rows in `Input`, run `Predict( rows )`, put per-example loss derivatives in `OutputGradient`, then call `Update( rate )`. The trainer averages once over the rows. `Snapshot()` returns a network for the ordinary runtime. To resume training, keep the exact weights and Adam state with `Keep()` and restore them with `BatchLearner.Resume( bytes, capacity )` before creating any device batches. For a linear fit, add feature and target batches with `Ridge.Add` and call `Fit( penalty )`. Add a constant feature for an intercept. It is regularized too.
 
 Custom on-card trainers can call `OnCard( players, sampling: true )` and `Collect` on frozen policies. Set `SaveContexts` before the first step. Borrowed arrays can be read after completion and should be consumed before the next run. Context snapshots are taken at stretch starts. Each player has an additional final row for bootstrapping.
 

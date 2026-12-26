@@ -72,6 +72,24 @@ static class StudyChecks
 		}
 		var delta = Fit( 1 ).Zip( Fit( 128 ), ( a, b ) => Math.Abs( a - b ) ).Max();
 		check( "replicating examples leaves a mean-loss update unchanged", delta < 1e-6, $"maximum gap {delta:g2}" );
+		var active = new BatchLearner( new NeuralNet( [2, 16, 3], 33 ), 8 );
+		static void Step( BatchLearner net, float scale )
+		{
+			for ( int i = 0; i < 8; i++ ) net.Input[i] = (i - 3) * .17f;
+			var output = net.Predict( 4 );
+			for ( int i = 0; i < 12; i++ ) net.OutputGradient[i] = scale * output[i] + .03f;
+			net.Update( .003f );
+		}
+		Step( active, .5f );
+		Step( active, -.8f );
+		var carried = BatchLearner.Resume( active.Keep(), 16 );
+		Step( active, .1f );
+		Step( carried, .1f );
+		bool rejected = false;
+		try { BatchLearner.Resume( active.Snapshot().Save( new Label { Name = "inference" } ), 8 ); }
+		catch ( ArgumentException ) { rejected = true; }
+		check( "a resumed supervised step preserves the optimizer", rejected && active.Snapshot().GetParameters().SequenceEqual( carried.Snapshot().GetParameters() ), "different capacity, same next update" );
+
 		var f = Temporal.Feedback( 8, 16, 12, 4, 6 );
 		var sample = new Thinker( new NeuralNet( f, new Random( 12 ) ) );
 		for ( int i = 0; i < 100; i++ ) sample.Think();
