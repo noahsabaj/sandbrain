@@ -9,6 +9,8 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 - Compare actions from the same recurrent state with `Alternatives`. A committed branch carries its output, memory and intermediate features. The live random stream advances by a single decision.
 - Add resumable minibatch supervision and regularized linear prediction to the trainer.
 - Support frozen collection, decision masks, policy-only credit, configurable trace decay and continuation across segment boundaries in the on-card trainer.
+- Make the effective unroll length explicit in `RolloutPieces` and reject oversized learning pieces before they can undercount gradients. Stateless policies use one row per piece.
+- Regularize selected legal actions towards a reference network with independent recurrent state during on-card practice. Correct the frozen rival code cache for different offsets and strides.
 - Remove repeat allocations in inference and skip optimizer, gradient and reverse-pass storage when networks are frozen.
 
 ## 0.5.0 (25 December 2026)

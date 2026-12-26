@@ -219,6 +219,8 @@ Custom on-card trainers can call `OnCard( players, sampling: true )` and `Collec
 - `PolicyBonus` adds one value per rollout row to the policy advantage, leaving critic targets intact. A bonus must include its own intended temporal credit.
 - `Trace` defaults to 0.95. `Continuation` defaults to zero. Positive continuation already includes the discount and only pays the next value when a segment ends without an episode reset. The trace stops at that boundary.
 - `DrawGroup` shares randomness across adjacent replicas. Copy all simulator and opponent state too. `IndependentDraws` can override that coupling for particular interventions.
+- `RolloutPieces(players, steps)` builds the matching training indices. Shuffle them and batch them using the effective length `ppo.Along`. A memoryless policy uses one row per decision regardless of the requested recurrent stretch.
+- `Follow(teacher, weights)` sets an optional reference policy before the first on-card rollout. Supply one nonnegative cross-entropy weight per control group. The teacher reads the matching observation prefix with its own memory. Zero-weight and masked groups receive no penalty. Compare match quality and capability retention with the extra training cost measured. The reference is absent at inference.
 - `Statistics()` reads metrics and resets the counters. Request `Statistics( true )` or `Finish()` before exporting the latest parameters.
 
 ### What they're worth

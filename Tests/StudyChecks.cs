@@ -103,6 +103,7 @@ static class StudyChecks
 		if ( gpu )
 		{
 			TestMasks( check );
+			TestReference( check );
 			TestRollouts( check );
 		}
 	}
@@ -168,18 +169,51 @@ static class StudyChecks
 		check( "a frozen rollout keeps its allocated layout", caught, "no change after allocation" );
 	}
 
+	static Ppo NewStudent( int steps ) => new( new Kind { Sees = [Dials.Seen], Decides = [3, 2], Hidden = [16] }, 8 ) { Stretch = steps };
+
+	static Dials MaskSecond( Gpu gpu )
+	{
+		var flags = gpu.Card( Dials.Many * 8L );
+		gpu.Send<float>( Enumerable.Range( 0, Dials.Many * 2 ).Select( i => i < Dials.Many ? 1f : 0f ).ToArray(), flags );
+		return new Dials( gpu ) { Enabled = flags.Address };
+	}
+
+	static void TestReference( Action<string, bool, string> check )
+	{
+		const int steps = 16, many = Dials.Many;
+		var student = NewStudent( steps );
+		var kind = student.Kind;
+		using var device = student.OnCard( many );
+		var game = MaskSecond( device.Card );
+		var weights = new float[(Dials.Seen + 1) * 5];
+		weights[^5] = weights[^2] = 16f;
+		var teacher = new NeuralNet( [Dials.Seen, 5], weights ).Taught( kind.Sees, kind.Decides, kind.Rules );
+		device.Follow( teacher, [1f, 1f] );
+		device.Practise( game, steps, .9f );
+		float[] result = null;
+		student.Peek = gradients => result = gradients[0];
+		// Isolate the imitation derivative by suppressing the return and entropy terms.
+		var batch = device.RolloutPieces( many, steps );
+		var rejected = false;
+		try { device.Learn( [new Piece( 0, steps, 0 )], new Aim( 0, 1, 0, .001f ) ); }
+		catch ( ArgumentException ) { rejected = true; }
+		check( "stateless training includes every decision and skips bootstrap rows", rejected && batch.Length == many * steps &&
+			batch.Select( ( x, i ) => x.From == i + i / steps && x.Steps == 1 ).All( x => x ), $"{batch.Length} one-step pieces" );
+		device.Learn( batch, new Aim( 0, 1e10f, 0f, .001f ) );
+		device.Finish();
+		var bias = result[^5..];
+		check( "the reference pulls a legal choice toward the teacher and leaves masked choices alone",
+			Math.Abs( bias[0] + 2f / 3 ) < .04f && Math.Abs( bias[1] - 1f / 3 ) < .04f && Math.Abs( bias[2] - 1f / 3 ) < .04f && bias[3] == 0 && bias[4] == 0,
+			string.Join( ", ", bias ) );
+	}
+
 	static void TestMasks( Action<string, bool, string> check )
 	{
 		const int steps = 32, many = Dials.Many;
-		var kind = new Kind { Sees = [Dials.Seen], Decides = [3, 2], Hidden = [16] };
-		var baseline = new Ppo( kind, 8 ) { Stretch = steps };
-		var masked = new Ppo( kind, 8 ) { Stretch = steps };
+		var (baseline, masked) = (NewStudent( steps ), NewStudent( steps ));
 		using var plain = baseline.OnCard( many );
 		using var card = masked.OnCard( many );
-		var world = new Dials( card.Card );
-		var flag = card.Card.Card( many * 8 );
-		card.Card.Send<float>( Enumerable.Range( 0, many * 2 ).Select( n => n < many ? 1f : 0f ).ToArray(), flag );
-		world.Enabled = flag.Address;
+		var world = MaskSecond( card.Card );
 		var extra = card.Card.Card( many * (steps + 1) * 4 );
 		card.Card.Send<float>( Enumerable.Repeat( .125f, many * (steps + 1) ).ToArray(), extra );
 		card.PolicyBonus = extra.Address;
@@ -201,7 +235,7 @@ static class StudyChecks
 			returns = Math.Max( returns, Math.Abs( old[i] - current[i] ) );
 			bonus = Math.Max( bonus, Math.Abs( values[i] - baseValue[i] - .125f ) );
 		}
-		var pieces = Enumerable.Range( 0, many ).Select( n => new Piece( n * (steps + 1), steps, n ) ).ToArray();
+		var pieces = card.RolloutPieces( many, steps );
 		float[] slope = null;
 		masked.Peek = x => slope = x[0];
 		card.Learn( pieces, new Aim( sample.Average, sample.Deviation, .03f, .001f ) );

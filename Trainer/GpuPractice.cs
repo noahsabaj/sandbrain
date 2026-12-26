@@ -110,6 +110,23 @@ sealed partial class GpuMaths
 		return k.Do( "u32", 194, Mixed( h, 16 ), k.Const( "u32", 8 ) ).As( "f32" ) * (1.0 / (1 << 24));
 	}
 
+	/// <summary>Use the trainer's effective unroll length. A network without memory has one
+	/// decision per piece, even if the caller requested longer stretches for recurrent models.</summary>
+	internal Piece[] RolloutPieces( int players, int steps )
+	{
+		if ( players < 1 || players > most || steps < 1 || steps % along != 0 )
+			throw new ArgumentException( $"Expected complete stretches of {along} for at most {most} players." );
+		var pieces = new Piece[checked(players * (steps / along))];
+		int cursor = 0;
+		for ( int p = 0; p < players; p++ )
+			for ( int at = 0; at < steps; at += along )
+			{
+				pieces[cursor] = new Piece( checked(p * (steps + 1) + at), along, cursor );
+				cursor++;
+			}
+		return pieces;
+	}
+
 	/// <summary>For frozen data collection, keep actions, observations, values and boundaries without allocating optimizer or return buffers.</summary>
 	internal void Collect( ICardWorld world, int steps )
 	{
@@ -137,6 +154,11 @@ sealed partial class GpuMaths
 			(values, rewards, ended) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ));
 			remembered = gpu.Card( (long)players * (sampling && !SaveContexts ? 1 : 1 + stretches) * remembers * 4 );
 			if ( !sampling ) (advantages, returns, sums) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Back( players * 12L ));
+			if ( reference is not null )
+			{
+				observer = new GpuRival( gpu, reference, players );
+				expected = gpu.Card( checked((long)rows * retained * 2) );
+			}
 			(all, isJudged, played) = (new Experience { Players = players, Rows = rows, Stretches = players * stretches }, true, (players, steps, world.Apart));
 		}
 		// A list takes several steps, because it takes a moment to go from one list to the next
@@ -151,6 +173,7 @@ sealed partial class GpuMaths
 			list.Run( gpu.Program( ("note", played), 3, Tile, k => Everybody( k, players, ( p, _ ) => k.Store( k.Given( 1 ), p * each + k.Given( 2 ).As( "u32" ), k.Load( t, k.Given( 0 ), p * Tile ).As( "f32" ) ) ) ), (Gpu.Up( players ) / Tile, 1, 1), value.Row( value.Out ), values.Address, (ulong)step );
 			if ( step < steps )
 			{
+				if ( observer is not null ) Observe( list, world, step );
 				var separate = IndependentDraws?.Invoke() ?? 0;
 				list.Run( gpu.Program( ("choose", played, world.Enabled != 0, DrawGroup, separate != 0), 9, Tile, k => Choose( k, players, each, world.Apart, world.Enabled != 0, separate != 0 ) ), (Gpu.Up( players ) / Tile, 1, 1), policy.Row( policy.Out ), choices.Address, logChances.Address, world.Chosen, (ulong)step, ++thoughts, world.Truth, world.Enabled, separate );
 				list.Wait();
@@ -356,12 +379,10 @@ sealed class GpuRival
 		network = new( gpu, "f16", new Network( play ), Gpu.Up( players ), inference: true );
 	}
 
-	/// <summary>Look, think and choose, for everybody it plays for.</summary>
-	/// <param name="sees">What they see, and whether they start afresh, and where to put what they choose. In all of those, the first of them is this many along.</param>
-	/// <param name="apart">How far it is from one kind of number to the next.</param>
-	public void Play( Gpu.List list, ulong sees, ulong afresh, ulong chosen, int first, int apart )
+	/// <summary>Observe and advance the recurrent state without sampling an action.</summary>
+	internal ulong Think( Gpu.List list, ulong sees, ulong afresh, int first, int apart )
 	{
-		list.Run( gpu.Program( (this, "see"), 6, Tile, k =>
+		list.Run( gpu.Program( (this, "see", first, apart), 6, Tile, k =>
 		{
 			var (p, at) = (k.Group( 0 ), k.Group( 0 ) + (double)first);
 			k.Each( inputs, Tile, u =>
@@ -377,7 +398,16 @@ sealed class GpuRival
 			k.If( k.Index.Is( 0 ), () => k.Store( k.Given( 3 ), p, 1 - k.Load( "f32", k.Given( 1 ), at ) ) );
 		} ), (players, 1, 1), sees, afresh, network.Row( network.Seen ), network.Goes.Address, network.Remembered.Address, 0 );
 		network.Forward( list, players, 1 );
-		list.Run( gpu.Program( (this, "choose", DrawGroup), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
+		return network.Row( network.Out );
+	}
+
+	/// <summary>Look, think and choose, for everybody it plays for.</summary>
+	/// <param name="sees">What they see, and whether they start afresh, and where to put what they choose. In all of those, the first of them is this many along.</param>
+	/// <param name="apart">How far it is from one kind of number to the next.</param>
+	public void Play( Gpu.List list, ulong sees, ulong afresh, ulong chosen, int first, int apart )
+	{
+		Think( list, sees, afresh, first, apart );
+		list.Run( gpu.Program( (this, "choose", DrawGroup, first, apart), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
 			{
 				var start = 0;
 				foreach ( var (g, size) in groups.Index() )

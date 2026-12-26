@@ -194,9 +194,14 @@ sealed partial class GpuMaths : Maths
 
 		// There can be some with nothing in them at the end, for it to come out even
 		var (count, side) = (0, most / along / least * least);
-		var table = new uint[(batch.Length + least - 1) / least * least * 4];
+		if ( side == 0 || batch.IsEmpty ) throw new ArgumentException( "A batch needs at least one piece and space for one tile." );
+		var table = new uint[checked((batch.Length + least - 1) / least * least * 4)];
 		for ( var n = 0; n < batch.Length; n++ )
 		{
+			var piece = batch[n];
+			if ( piece.Steps < 1 || piece.Steps > along || piece.From < 0 || piece.From > all.Rows - piece.Steps ||
+				remembers > 0 && (uint)piece.Stretch >= all.Stretches )
+				throw new ArgumentException( $"Invalid training piece {piece} for an unroll length of {along}." );
 			(table[n * 4], table[n * 4 + 1], table[n * 4 + 2]) = ((uint)batch[n].From, (uint)batch[n].Steps, (uint)(all.Players + batch[n].Stretch));
 			count += batch[n].Steps;
 		}
@@ -213,8 +218,8 @@ sealed partial class GpuMaths : Maths
 				Fetch( list, pieces, some, along );
 				policy.Forward( list, some, along );
 				Judge( list, rows );
-				list.Run( gpu.Program( "correct", 14, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
-					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some );
+				list.Run( gpu.Program( ("correct", this), 15, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
+					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some, expected.Address );
 
 				// Both of them go back at the same time, a stage at a time
 				var (one, two) = (policy.Backward( list, some, along ).GetEnumerator(), value.Backward( list, rows, 1 ).GetEnumerator());
@@ -268,7 +273,12 @@ sealed partial class GpuMaths : Maths
 		var push = (advantage > 0).Or( ratio > 1 + Clip, ratio < 1 - Clip ).Or( zero, -advantage * ratio );
 		for ( var g = 0; g < groups.Length; g++ )
 			for ( var o = groupStart[g]; o < groupStart[g] + groups[g]; o++ )
-				k.Store( k.Given( 7 ), n * Gpu.Up( actions ) + o, valid[g].Or( g >= ppo.Guess ? (p[o] - chosen[o].Or( one, zero )) * ppo.Caring : p[o] * (k.Number( 12 ) * (logs[o] + entropies[g]) - push) + chosen[o].Or( push, zero ), zero ).As( t ) );
+			{
+				var gradient = g >= ppo.Guess ? (p[o] - chosen[o].Or( one, zero )) * ppo.Caring
+					: p[o] * (k.Number( 12 ) * (logs[o] + entropies[g]) - push) + chosen[o].Or( push, zero );
+				gradient = WithReference( k, row, g, o, p[o], gradient );
+				k.Store( k.Given( 7 ), n * Gpu.Up( actions ) + o, valid[g].Or( gradient, zero ).As( t ) );
+			}
 		var off = isThere.Or( k.Load( t, k.Given( 6 ), n * Tile ).As( "f32" ) - Fact( 4 ), zero );
 		k.Store( k.Given( 8 ), n * Tile, off.As( t ) );
 
