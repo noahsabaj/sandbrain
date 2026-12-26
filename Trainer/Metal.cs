@@ -32,9 +32,6 @@ sealed unsafe class Metal : Gpu
 	readonly nint device, queue, near;
 	readonly Dictionary<nint, int> together = new();
 
-	/// <summary>The list that's being done, if there is one.</summary>
-	nint going;
-
 	public Metal()
 	{
 		if ( !OperatingSystem.IsMacOSVersionAtLeast( 26 ) || (device = MTLCreateSystemDefaultDevice()) == 0 ) throw new PlatformNotSupportedException( "It takes a Mac with macOS 26 or later" );
@@ -122,12 +119,10 @@ sealed unsafe class Metal : Gpu
 		}
 	}
 	public override List New() => new Lines( this );
-	public override void Wait()
+	protected override void Finish( nint list )
 	{
-		if ( going == 0 ) return;
-		var (list, wrong) = (going, Tell( going, "waitUntilCompleted" ));
-		wrong = Tell( list, "error" );
-		going = 0;
+		Tell( list, "waitUntilCompleted" );
+		var wrong = Tell( list, "error" );
 		if ( wrong != 0 ) throw new InvalidOperationException( $"The graphics chip can't go on: {Said( wrong )}" );
 		Tell( list, "release" );
 	}

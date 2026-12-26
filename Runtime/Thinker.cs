@@ -158,7 +158,7 @@ public sealed class Thinker
 				break;
 			case Op.Softmax: Scores.ToChances( a, to ); break;
 			case Op.Multiply:
-				int deep = a.Length / s.Number, wide = b.Length / deep;
+				var (deep, wide) = s.Across;
 				if ( wide > 1 ) to.Clear();
 				for ( var n = 0; n < s.Number; n++ )
 					if ( wide == 1 ) to[n] = Dot( a.Slice( n * deep, deep ), b );

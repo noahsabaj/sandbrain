@@ -346,9 +346,6 @@ sealed class GpuNetwork
 	bool Follows( GpuPlan.Run[] layers, GpuPlan.Run[] next ) => gpu.Multiplies( t ) && layers.Length == 1 && next.Length == 1 && next[0].From.Length == 1
 		&& next[0].From[0] == layers[0].All[0].Home && next[0].All.All( x => x.Each is not null && x.Recalls < 0 && x.Keeps < 0 && (gpu is Metal || x.Size % Tile == 0 || x.Home == plan.Things[x.Home.Of].Home && x.Size == plan.Things[x.Home.Of].Size) && x.From.All( f => f == next[0].From[0] || next[0].All.Any( y => y.Id == f.Of ) ) );
 
-	nint Multiply( string what, int deep, int aWide, bool aTurned, int bWide, bool bTurned, int cWide, string gives, bool biases = false, bool adds = false, bool totals = false, int apart = 0 ) =>
-		gpu.Program( (what, t, deep, aWide, bWide, cWide, adds, apart), 4, Sums.Together( gpu, t ), k => Sums.Multiply( gpu, k, t, deep, aWide, aTurned, bWide, bTurned, cWide, gives, biases, adds, totals, apart ) );
-
 	/// <summary>
 	/// Go through so many stretches of so many moments. What's seen has to be there already, and so does what's remembered at the start. If there's more than one moment,
 	/// it takes a whole number of tiles of stretches, so that each moment starts with a new one.

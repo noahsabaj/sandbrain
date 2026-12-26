@@ -47,8 +47,19 @@ abstract unsafe class Gpu : IDisposable
 	}
 	public abstract List New();
 
+	/// <summary>The list that's being done, if there is one.</summary>
+	protected nint going;
+
 	/// <summary>Wait until there's nothing left to do.</summary>
-	public abstract void Wait();
+	public void Wait()
+	{
+		var list = going;
+		going = 0;
+		if ( list != 0 ) Finish( list );
+	}
+
+	/// <summary>Wait for a list, and let go of it.</summary>
+	protected abstract void Finish( nint list );
 
 	// --- Programs ---
 

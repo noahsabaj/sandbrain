@@ -16,8 +16,6 @@ sealed unsafe class Vulkan : Gpu
 	readonly int[] kinds;
 	readonly bool tensor;
 
-	/// <summary>The list that's being done, if there is one.</summary>
-	nint going;
 
 	// --- Calling it. Everything it takes is a whole number or somewhere in memory, so one way of calling does for all of it ---
 
@@ -26,13 +24,20 @@ sealed unsafe class Vulkan : Gpu
 		if ( found.TryGetValue( name, out var f ) ) return f;
 		return found[name] = (f = find( instance, Text( name ) )) != 0 ? f : throw new PlatformNotSupportedException( $"This graphics driver is too old. It has no {name}" );
 	}
-	void Do( string name, nint a, nint b = 0, nint c = 0, nint d = 0, nint e = 0, nint f = 0 )
+	int Tell( string name, params ReadOnlySpan<nint> with )
 	{
-		var said = ((delegate* unmanaged<nint, nint, nint, nint, nint, nint, int>)Function( name ))( a, b, c, d, e, f );
+		var w = stackalloc nint[6];
+		with.CopyTo( new( w, 6 ) );
+		return ((delegate* unmanaged<nint, nint, nint, nint, nint, nint, int>)Function( name ))( w[0], w[1], w[2], w[3], w[4], w[5] );
+	}
+
+	/// <summary>The same for something that can go wrong, and says so.</summary>
+	void Do( string name, params ReadOnlySpan<nint> with )
+	{
+		var said = Tell( name, with );
 		if ( said == -9 ) throw new PlatformNotSupportedException( "There's no driver for a graphics card here" );
 		if ( said < 0 ) throw new InvalidOperationException( $"The graphics card can't go on: {name} said {said}" );
 	}
-	void Tell( string name, nint a, nint b = 0, nint c = 0, nint d = 0, nint e = 0, nint f = 0 ) => ((delegate* unmanaged<nint, nint, nint, nint, nint, nint, void>)Function( name ))( a, b, c, d, e, f );
 	nint Make( string name, nint on, nint how )
 	{
 		nint made = 0;
@@ -165,7 +170,7 @@ sealed unsafe class Vulkan : Gpu
 		// If there's no room for the best sort, the next will have to do
 		nint memory = 0;
 		foreach ( var kind in wants.Select( w => Array.FindIndex( kinds, k => (k & w) == w ) ).Where( k => k >= 0 && (may >> k & 1) != 0 ) )
-			if ( ((delegate* unmanaged<nint, nint, nint, nint*, int>)Function( "vkAllocateMemory" ))( device, Of( 5, Of( 1000060000, 0L, 2, 0 ), needs[0], kind ), 0, &memory ) >= 0 ) break;
+			if ( Tell( "vkAllocateMemory", device, Of( 5, Of( 1000060000, 0L, 2, 0 ), needs[0], kind ), 0, (nint)(&memory) ) >= 0 ) break;
 		if ( memory == 0 )
 		{
 			Tell( "vkDestroyBuffer", device, buffer );
@@ -254,11 +259,8 @@ sealed unsafe class Vulkan : Gpu
 		}
 	}
 	public override List New() => new Lines( this );
-	public override void Wait()
+	protected override void Finish( nint list )
 	{
-		if ( going == 0 ) return;
-		var list = going;
-		going = 0;
 		Do( "vkQueueWaitIdle", queue );
 		Tell( "vkFreeCommandBuffers", device, pool, 1, (nint)(&list) );
 	}

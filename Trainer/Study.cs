@@ -99,7 +99,7 @@ public sealed partial class Ppo
 
 	Scaling scaling;
 	Crew crew;
-	IMaths maths;
+	Maths maths;
 	readonly Experience all = new();
 
 	/// <summary>Get everybody together.</summary>

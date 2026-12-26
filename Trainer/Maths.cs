@@ -7,19 +7,36 @@ namespace Sandbrain;
 /// across: everything that happened goes in once, each batch is only a list of which stretches to learn from, and the networks come back
 /// when it's done. <see cref="Processor"/> does it on the processor. Something else could, without anything else having to know.
 /// </summary>
-interface IMaths : IDisposable
+abstract class Maths : IDisposable
 {
+	/// <summary>How much more or less likely a choice can get before it's left alone.</summary>
+	protected const float Clip = 0.2f;
+
+	protected readonly Ppo ppo;
+	protected readonly Crew crew;
+	protected readonly Kind kind;
+	protected readonly int inputs, actions, remembers, along;
+	protected readonly int[] groups, groupStart;
+	protected Experience all;
+
+	protected Maths( Ppo ppo, Crew crew )
+	{
+		(this.ppo, this.crew, kind, along) = (ppo, crew, ppo.Kind, ppo.Along);
+		(inputs, actions, remembers, groups, groupStart) = (kind.Sees.Total, kind.Decides.Total, kind.Remembers, kind.Decides.Lengths, kind.Decides.Starts);
+	}
+
 	/// <summary>
 	/// Take in everything that happened, and go through it with the networks as they are now, to see what everybody was remembering at the
 	/// start of each stretch and how good things looked to them at each decision. It fills in <see cref="Experience.Values"/>.
 	/// </summary>
-	void Begin( Experience all );
+	public abstract void Begin( Experience all );
 
 	/// <summary>Learn from some of the stretches at once: go through them, work back to how every weight should have been different, and change it.</summary>
-	void Learn( ReadOnlySpan<Piece> batch, Aim aim );
+	public abstract void Learn( ReadOnlySpan<Piece> batch, Aim aim );
 
 	/// <summary>Put the networks back where they came from, with everything it takes to carry on. Returns how it went since the beginning.</summary>
-	Findings Finish();
+	public abstract Findings Finish();
+	public virtual void Dispose() { }
 }
 
 /// <summary>A stretch of what somebody did: its first row in all the experience, how many decisions it is, and which stretch of all of them it is.</summary>

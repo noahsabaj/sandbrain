@@ -7,10 +7,9 @@ namespace Sandbrain;
 /// Learning, on the processor. A batch is cut into chunks that any thread can do by itself. If they have a memory, what they do now can
 /// depend on something they saw a while ago, so their decisions have to be gone over in order, a stretch of time at once.
 /// </summary>
-sealed class Processor : IMaths
+sealed class Processor : Maths
 {
 	const int MostTogether = 1024;
-	const float Clip = 0.2f;
 
 	/// <summary>Working space for each thread, and what it's found.</summary>
 	sealed class Worker
@@ -20,31 +19,24 @@ sealed class Processor : IMaths
 		public int Count;
 	}
 
-	readonly Ppo ppo;
-	readonly Kind kind;
 	readonly Network policy, value;
-	readonly Crew crew;
 	readonly Worker[] team;
 	readonly (Network Net, Network.Tape[] Tapes, float Pace)[] nets;
 	readonly (int Net, int Slice)[] slices, packs;
 	readonly double[] lengths;
-	readonly int inputs, actions, along, most;
-	readonly int[] groups, groupStart;
-	Experience all;
+	readonly int most;
 
 	/// <summary>What was being remembered at the start of every stretch.</summary>
 	float[] recalled = [];
 
-	public Processor( Ppo ppo, Crew crew, Network policy, Network value )
+	public Processor( Ppo ppo, Crew crew, Network policy, Network value ) : base( ppo, crew )
 	{
-		(this.ppo, this.crew, this.policy, this.value, kind, along) = (ppo, crew, policy, value, ppo.Kind, ppo.Along);
-		(inputs, actions, groups, groupStart) = (kind.Sees.Total, kind.Decides.Total, kind.Decides.Lengths, kind.Decides.Starts);
-		most = kind.Remembers > 0 ? MostTogether : Ppo.BlockSize;
+		(this.policy, this.value, most) = (policy, value, remembers > 0 ? MostTogether : Ppo.BlockSize);
 		team = Enumerable.Range( 0, crew.Size ).Select( _ =>
 		{
 			// Judging works from just what the player does: what they see, or what's on their mind if they've a memory
 			var tape = new Network.Tape( policy, most );
-			return new Worker { Policy = tape, Value = new Network.Tape( value, most, kind.Remembers > 0 ? tape.Mind : tape.Input ) };
+			return new Worker { Policy = tape, Value = new Network.Tape( value, most, remembers > 0 ? tape.Mind : tape.Input ) };
 		} ).ToArray();
 		nets = [(policy, team.Select( k => k.Policy ).ToArray(), 1f), (value, team.Select( k => k.Value ).ToArray(), 2f)];
 		(int, int)[] Each( Func<Network, int> parts ) => nets.SelectMany( ( n, i ) => Enumerable.Range( 0, parts( n.Net ) ).Select( part => (i, part) ) ).ToArray();
@@ -52,19 +44,17 @@ sealed class Processor : IMaths
 		lengths = new double[slices.Length];
 	}
 
-	public void Dispose() { }
-
 	/// <summary>
 	/// How many decisions go through together. The more there are, the less work each of them is, up to a point. But when there are only a few
 	/// chunks, most of the threads have nothing to do, and everybody waits for the slowest. The hardware in Apple's chips is best with a lot at once.
 	/// </summary>
 	int Together( int decisions ) => crew.Size == 1 ? most == Ppo.BlockSize || decisions >= MostTogether * 4 ? most : most / 2 : Matrix.HasHardware ? Math.Clamp( decisions / (crew.Size * 2), Math.Min( 512, most ), most ) : Math.Clamp( decisions / (crew.Size * 4), 64, Math.Min( 256, most ) );
 
-	public void Begin( Experience all )
+	public override void Begin( Experience all )
 	{
 		this.all = all;
 		foreach ( var k in team ) (k.Entropy, k.ValueLoss, k.Count, k.Returns, k.Squares, k.Moved) = (0, 0, 0, 0, 0, 0);
-		Experience.Fit( ref recalled, (long)all.Stretches * kind.Remembers );
+		Experience.Fit( ref recalled, (long)all.Stretches * remembers );
 		var side = Math.Max( 1, Together( all.Rows ) / ppo.Stretch );
 		crew.Run( (all.Players + side - 1) / side, ( w, n ) => LookBack( team[w], n * side, Math.Min( all.Players, (n + 1) * side ) ) );
 	}
@@ -72,7 +62,7 @@ sealed class Processor : IMaths
 	/// <summary>Go through what some players did, side by side, to see what they'd have remembered and how good things would have looked.</summary>
 	void LookBack( Worker k, int first, int last )
 	{
-		var (players, remembers, stretch) = (last - first, kind.Remembers, ppo.Stretch);
+		var (players, stretch) = (last - first, ppo.Stretch);
 		var longest = all.Steps.AsSpan( first, players ).ToArray().Max();
 		var (memory, fresh) = (all.Remembered.AsSpan( first * remembers, players * remembers ).ToArray(), new bool[players * stretch]);
 		for ( var from = 0; from <= longest; from += stretch )
@@ -102,7 +92,7 @@ sealed class Processor : IMaths
 		}
 	}
 
-	public void Learn( ReadOnlySpan<Piece> batch, Aim aim )
+	public override void Learn( ReadOnlySpan<Piece> batch, Aim aim )
 	{
 		var (pieces, count) = (batch.ToArray(), 0);
 		foreach ( var p in pieces ) count += p.Steps;
@@ -126,7 +116,7 @@ sealed class Processor : IMaths
 		crew.Run( packs.Length, ( _, n ) => nets[packs[n].Net].Net.Pack( packs[n].Slice ) );
 	}
 
-	public Findings Finish()
+	public override Findings Finish()
 	{
 		double Total( Func<Worker, double> what ) => team.Sum( what );
 		return Findings.From( Total( k => k.Count ), Total( k => k.Entropy ), Total( k => k.ValueLoss ), Total( k => k.Returns ), Total( k => k.Squares ), Total( k => k.Moved ) );
@@ -135,7 +125,7 @@ sealed class Processor : IMaths
 	/// <summary>Go over some stretches of what players did, side by side, to see how the networks should have been different.</summary>
 	void Learn( Worker k, ReadOnlySpan<Piece> pieces, float share, Aim aim )
 	{
-		var (side, count, remembers) = (pieces.Length, pieces.Length * along, kind.Remembers);
+		var (side, count) = (pieces.Length, pieces.Length * along);
 		Span<int> block = stackalloc int[count];
 		var (fresh, start) = (new bool[count], new float[side * remembers]);
 		for ( var n = 0; n < count; n++ )

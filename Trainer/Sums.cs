@@ -35,6 +35,10 @@ static class Sums
 		var (a, b, c, extra, row, column) = within ?? (k.Given( 0 ), k.Given( 1 ), k.Given( 2 ), k.Given( 3 ), k.Group( 1 ) * down + after.Row, k.Group( 0 ) * across + after.Column);
 		V At( V r, V d, int wide, bool turned ) => turned ? d * wide + r : r * wide + d;
 		var (first, from) = within is null ? (k.Group( 2 ) * deep, k.Group( 2 ) * apart) : (k.Const( "u32", 0 ), k.Const( "u32", 0 ));
+
+		// All the places where a is, and how far along b each of them starts
+		var soFar = 0;
+		var pieces = new[] { (A: a, Wide: aWide, Deep: deep) }.Concat( more ?? [] ).Select( p => (p.A, p.Wide, p.Deep, At: (soFar += p.Deep) - p.Deep) ).ToArray();
 		if ( k is Spirv s && gpu.Multiplies( t ) )
 		{
 			string Sort( string of, int high, int along, int use ) => $"m:{of}:2:{high}:{along}:{use}";
@@ -55,13 +59,11 @@ static class Sums
 				}
 				total.Now += some.As( "f32" );
 			}
-			var past = 0;
-			foreach ( var (from_, wide, length) in new[] { (a, aWide, deep) }.Concat( more ?? [] ) )
+			foreach ( var p in pieces )
 			{
-				var (whole, at) = (length / Span * Span, past);
-				if ( whole > 0 ) k.Each( whole, Span, start => Some( first + start, Span, from_, wide, at ) );
-				if ( length > whole ) Some( first + whole, length - whole, from_, wide, at );
-				past += length;
+				var whole = p.Deep / Span * Span;
+				if ( whole > 0 ) k.Each( whole, Span, start => Some( first + start, Span, p.A, p.Wide, p.At ) );
+				if ( p.Deep > whole ) Some( first + whole, p.Deep - whole, p.A, p.Wide, p.At );
 			}
 			var made = total.Now;
 			if ( (tile is null ? made : tile( s, made )) is { } keeps ) s.StorePiece( c, start, keeps.As( gives ), cWide );
@@ -72,13 +74,10 @@ static class Sums
 			// Apple's own multiplication. Its sizes go across and then down
 			string Table( string name, V at, V i, int wide, int w, int h ) => $"auto {name} = tensor<device {MetalText.Type( t )}, extents<int, {w}, {h}>, tensor_inline>( (device {MetalText.Type( t )}*)v{at.Id} + v{i.Id}, extents<int, {w}, {h}>(), array<int, 2>{{ 1, {wide} }} );";
 			m.Write( "{" );
-			var pieces = new[] { (A: a, Wide: aWide, Deep: deep) }.Concat( more ?? [] ).ToArray();
-			var at = 0;
 			foreach ( var (n, p) in pieces.Index() )
 			{
 				m.Write( Table( $"a{n}", p.A, At( row, first, p.Wide, aTurned ), p.Wide, aTurned ? down : p.Deep, aTurned ? p.Deep : down ) );
-				m.Write( Table( $"b{n}", b, At( column, first + at, bWide, !bTurned ), bWide, bTurned ? p.Deep : across, bTurned ? across : p.Deep ) );
-				at += p.Deep;
+				m.Write( Table( $"b{n}", b, At( column, first + p.At, bWide, !bTurned ), bWide, bTurned ? p.Deep : across, bTurned ? across : p.Deep ) );
 			}
 			const string Every = """
 				#pragma clang loop unroll( full )
@@ -114,21 +113,16 @@ static class Sums
 				var got = Enumerable.Range( 0, 4 ).Select( i => Four( (d + i) * wide + r ).Concat( Four( (d + i) * wide + r + 4 ) ).ToArray() ).ToArray();
 				return each.Select( j => got.Select( x => x[j] ).ToArray() ).ToArray();
 			}
-			var past = 0;
-			foreach ( var (from_, wide, length) in new[] { (a, aWide, deep) }.Concat( more ?? [] ) )
-			{
-				var at = past;
-				k.Each( length, 4, d =>
+			foreach ( var p in pieces )
+				k.Each( p.Deep, 4, d =>
 				{
-					var (x, y) = (Some( from_, row, first + d, wide, aTurned ), Some( b, column, first + d + at, bWide, !bTurned ));
+					var (x, y) = (Some( p.A, row, first + d, p.Wide, aTurned ), Some( b, column, first + d + p.At, bWide, !bTurned ));
 					foreach ( var r in each )
 					{
 						foreach ( var o in each ) total[r][o].Now = x[r].Zip( y[o] ).Aggregate( total[r][o].Now, ( sum, both ) => both.First.Times( both.Second, sum ) );
 						if ( totals ) count[r].Now = x[r].Aggregate( count[r].Now, ( sum, one ) => sum + one );
 					}
 				} );
-				past += length;
-			}
 			foreach ( var r in each ) foreach ( var o in each ) k.Store( c, from + (row + r) * cWide + column + o, total[r][o].Now.As( gives ) );
 			if ( totals ) k.If( k.Group( 0 ).Is( 0 ), () => k.If( (k.Index % Part).Is( 0 ), () => { foreach ( var r in each ) k.Store( extra, from + row + r, count[r].Now ); } ) );
 		}

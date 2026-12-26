@@ -9,7 +9,7 @@ using Sandbrain;
 // sounds can mean anything.
 //   dotnet run -c Release --project Babble -- things=4 seconds=60
 
-string Option( string name, string otherwise ) => args.Where( a => a.StartsWith( name + "=" ) ).Select( a => a[(name.Length + 1)..] ).FirstOrDefault( otherwise );
+string Option( string name, string otherwise ) => args.FirstOrDefault( a => a.StartsWith( name + "=" ) )?[(name.Length + 1)..] ?? otherwise;
 var (things, seconds, seed) = (int.Parse( Option( "things", "4" ) ), double.Parse( Option( "seconds", "60" ) ), int.Parse( Option( "seed", "1" ) ));
 var player = new Kind
 {

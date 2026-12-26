@@ -10,9 +10,8 @@ namespace Sandbrain;
 /// put where the card can see it, and each batch is a table of pieces, with four numbers for each: its first row, how many decisions it is, and up to two places
 /// where what's remembered is kept.
 /// </summary>
-sealed partial class GpuMaths : IMaths
+sealed partial class GpuMaths : Maths
 {
-	const float Clip = 0.2f;
 	const int Tile = Gpu.Tile, Finds = 8;
 
 	/// <summary>
@@ -21,11 +20,7 @@ sealed partial class GpuMaths : IMaths
 	/// </summary>
 	readonly string t = Environment.GetEnvironmentVariable( "SANDBRAIN_EXACT" ) == "1" ? "f32" : "f16";
 	readonly Gpu gpu = Gpu.Find();
-	readonly Ppo ppo;
-	readonly Crew crew;
-	readonly Kind kind;
-	readonly int inputs, actions, remembers, along, most;
-	readonly int[] groups, groupStart;
+	readonly int most;
 	readonly GpuNetwork policy, value;
 
 	/// <summary>How many stretches it takes to come out even.</summary>
@@ -33,7 +28,6 @@ sealed partial class GpuMaths : IMaths
 
 	/// <summary>Everything there is to learn from, just as it is in <see cref="Experience"/>. What's remembered has a place for every player, and then one for every stretch.</summary>
 	internal Gpu.Memory seen, fresh, remembered, choices, logChances, advantages, returns, values;
-	Experience all;
 	bool isJudged;
 
 	/// <summary>What was found out about each row, and room for two tables: one for what's being done, and one for what's next.</summary>
@@ -42,11 +36,8 @@ sealed partial class GpuMaths : IMaths
 	int turn;
 
 	/// <param name="players">How many of them have to be able to think at once, if they practise here.</param>
-	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0 )
+	public GpuMaths( Ppo ppo, Crew crew, Network policy, Network value, int players = 0 ) : base( ppo, crew )
 	{
-		(this.ppo, this.crew, kind, remembers, along) = (ppo, crew, ppo.Kind, ppo.Kind.Remembers, ppo.Along);
-		(inputs, actions, groups, groupStart) = (kind.Sees.Total, kind.Decides.Total, kind.Decides.Lengths, kind.Decides.Starts);
-
 		// Memories go a moment at a time, so it takes a lot of stretches side by side to keep the card busy
 		most = Gpu.Up( Math.Max( 65536, players ) );
 		for ( least = Tile; least * along % GpuNetwork.Least != 0; least += Tile ) { }
@@ -58,7 +49,7 @@ sealed partial class GpuMaths : IMaths
 		}
 		catch { gpu.Dispose(); throw; }
 	}
-	public void Dispose() => gpu.Dispose();
+	public override void Dispose() => gpu.Dispose();
 
 	/// <summary>Put something where the card can see it, with some room to spare if there'll be more.</summary>
 	unsafe void Give<T>( ref Gpu.Memory to, T[] from, long count, long room = 0 ) where T : unmanaged
@@ -145,7 +136,7 @@ sealed partial class GpuMaths : IMaths
 		} ), (Gpu.Up( players * moments ) / Tile, 1, 1), pieces, value.Row( value.Out ), values.Address, (ulong)(players * moments), (ulong)players );
 	}
 
-	public void Begin( Experience all )
+	public override void Begin( Experience all )
 	{
 		(this.all, isJudged) = (all, false);
 		gpu.Wait();
@@ -177,7 +168,7 @@ sealed partial class GpuMaths : IMaths
 
 	// --- Learning from it ---
 
-	public void Learn( ReadOnlySpan<Piece> batch, Aim aim ) => Learn( batch, aim, false );
+	public override void Learn( ReadOnlySpan<Piece> batch, Aim aim ) => Learn( batch, aim, false );
 
 	/// <param name="onlyJudge">Only learn how good things are, and go on playing the same.</param>
 	public void Learn( ReadOnlySpan<Piece> batch, Aim aim, bool onlyJudge )
@@ -235,7 +226,7 @@ sealed partial class GpuMaths : IMaths
 		Start( [], ( list, _ ) => Improve( list ) );
 	}
 
-	/// <summary>Work out how each score and each guess of how good things were should have been different. It's the same as <see cref="Processor"/> does it.</summary>
+	/// <summary>What <see cref="Processor"/> does in its Correct, on the card.</summary>
 	void Correct( Kernel k )
 	{
 		var (n, zero, one) = (k.Group( 0 ) * Tile + k.Index, k.Const( "f32", 0 ), k.Const( "f32", 1 ));
@@ -278,7 +269,7 @@ sealed partial class GpuMaths : IMaths
 	/// <summary>How likely they thought the right answer was, for the first <see cref="Ppo.Guess"/> and for the next.</summary>
 	public (double First, double Second) Guessed { get; private set; }
 
-	public Findings Finish()
+	public override Findings Finish()
 	{
 		policy.Get();
 		value.Get();

@@ -51,7 +51,7 @@ sealed class Options
 		public override void Flush() => Try( to.Flush );
 	}
 
-	public string this[string name, string otherwise] => args.Where( a => a.StartsWith( name + "=" ) ).Select( a => a[(name.Length + 1)..] ).FirstOrDefault( otherwise );
+	public string this[string name, string otherwise] => args.FirstOrDefault( a => a.StartsWith( name + "=" ) )?[(name.Length + 1)..] ?? otherwise;
 	public int Whole( string name, int otherwise ) => this[name, null] is { } said ? int.Parse( said ) : otherwise;
 	public float Number( string name, float otherwise ) => this[name, null] is { } said ? float.Parse( said, System.Globalization.CultureInfo.InvariantCulture ) : otherwise;
 	public int Count => Whole( "games", Math.Max( 1, Environment.ProcessorCount * 2 / 3 ) );

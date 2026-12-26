@@ -119,7 +119,7 @@ public sealed unsafe class Network
 	public float[] Forward( Tape t, int players, int moments = 1, float[] start = null, bool[] fresh = null )
 	{
 		var samples = players * moments;
-		foreach ( var (s, strip) in steps[0] ) Do( t, s, strip, 0, samples );
+		foreach ( var (s, strip) in steps[0] ) Go( t, s, strip, 0, samples );
 		for ( var first = 0; first < samples && remembers > 0; first += players )
 		{
 			for ( var n = first; n < first + players; n++ )
@@ -129,9 +129,9 @@ public sealed unsafe class Network
 				else if ( first == 0 ) start.AsSpan( n * remembers, remembers ).CopyTo( was );
 				else t.Remembered( n - players, was );
 			}
-			foreach ( var (s, strip) in steps[1] ) Do( t, s, strip, first, players );
+			foreach ( var (s, strip) in steps[1] ) Go( t, s, strip, first, players );
 		}
-		foreach ( var (s, strip) in steps[2] ) Do( t, s, strip, 0, samples );
+		foreach ( var (s, strip) in steps[2] ) Go( t, s, strip, 0, samples );
 		return t.Output;
 	}
 
@@ -145,7 +145,7 @@ public sealed unsafe class Network
 
 		void Back( int part, int first, int count )
 		{
-			for ( var n = steps[part].Length - 1; n >= 0; n-- ) Undo( t, steps[part][n].Do, steps[part][n].Strip, first, count );
+			for ( var n = steps[part].Length - 1; n >= 0; n-- ) Go( t, steps[part][n].Do, steps[part][n].Strip, first, count, true );
 		}
 		Back( 2, 0, samples );
 		for ( var first = samples - players; first >= 0 && remembers > 0; first -= players )
@@ -164,106 +164,106 @@ public sealed unsafe class Network
 
 	// --- Each of the operations, and the way back ---
 
-	void Do( Tape t, in Plan.Step s, in Strip strip, int first, int count )
+	/// <summary>Take some samples through a step, or back through it, to how wrong what went into it was.</summary>
+	void Go( Tape t, in Plan.Step s, in Strip strip, int first, int count, bool back = false )
 	{
-		if ( s.Op == Op.Layer )
+		if ( s.Op != Op.Layer )
 		{
-			Across( t, s, strip, first, count );
-			if ( s.Then == Op.See ) return;
-			foreach ( var some in Together( s.To, first, count ) ) Curve( t.Values[s.To.Of].AsSpan( some ), s.Then );
+			for ( var n = first; n < first + count; n++ )
+			{
+				Span<float> to = t.Of( t.Values, s.To, n ), a = t.Of( t.Values, s.A, n ), b = t.Of( t.Values, s.B, n );
+				if ( back ) Undo( s, to, a, b, t.Of( t.Errors, s.To, n ), t.Of( t.Errors, s.A, n ), t.Of( t.Errors, s.B, n ) );
+				else Do( s, to, a, b );
+			}
 			return;
 		}
-		for ( var n = first; n < first + count; n++ )
+		if ( !back ) Across( t, s, strip, first, count );
+		if ( s.Then != Op.See )
+			foreach ( var some in Together( s.To, first, count ) )
+				if ( back ) Slope( t.Errors[s.To.Of].AsSpan( some ), t.Values[s.To.Of].AsSpan( some ), s.Then );
+				else Curve( t.Values[s.To.Of].AsSpan( some ), s.Then );
+		if ( back && s.A.Of != 0 ) Multiply( s, t.Errors, s.To, s.A, strip.Back, first, count, false );
+	}
+
+	/// <summary>The same as a <see cref="Thinker"/> does. Nothing that runs in s&amp;box is allowed to do it this fast.</summary>
+	static void Do( in Plan.Step s, Span<float> to, ReadOnlySpan<float> a, ReadOnlySpan<float> b )
+	{
+		switch ( s.Op )
 		{
-			Span<float> to = t.Of( t.Values, s.To, n ), a = t.Of( t.Values, s.A, n ), b = s.B.Length > 0 ? t.Of( t.Values, s.B, n ) : default;
-			switch ( s.Op )
-			{
-				case Op.Tanh or Op.Sigmoid:
-					a.CopyTo( to );
-					Curve( to, s.Op );
-					break;
-				case Op.Add: Rows.Change<Plus>( to, a, b, by: s.By ); break;
-				case Op.Times:
-					if ( b.Length == 1 ) Rows.Change<Scaled>( to, a, by: b[0] );
-					else Rows.Change<Product>( to, a, b );
-					break;
-				case Op.Norm or Op.Unit:
-					Rows.Change<Scaled>( to, to, by: Measure( a, s.Op, to ) );
-					break;
-				case Op.Softmax: Scores.ToChances( a, to ); break;
-				case Op.Multiply:
-					int deep = a.Length / s.Number, wide = b.Length / deep;
-					to.Clear();
-					for ( var row = 0; row < s.Number; row++ )
-						if ( wide == 1 ) to[row] = Rows.Dot( a.Slice( row * deep, deep ), b );
-						else for ( var d = 0; d < deep; d++ ) Rows.Change<AddScaled>( to.Slice( row * wide, wide ), b.Slice( d * wide, wide ), by: a[row * deep + d] );
-					break;
-				case Op.Join: a.CopyTo( to ); break;
-			}
+			case Op.Tanh or Op.Sigmoid:
+				a.CopyTo( to );
+				Curve( to, s.Op );
+				break;
+			case Op.Add: Rows.Change<Plus>( to, a, b, by: s.By ); break;
+			case Op.Times:
+				if ( b.Length == 1 ) Rows.Change<Scaled>( to, a, by: b[0] );
+				else Rows.Change<Product>( to, a, b );
+				break;
+			case Op.Norm or Op.Unit:
+				Rows.Change<Scaled>( to, to, by: Measure( a, s.Op, to ) );
+				break;
+			case Op.Softmax: Scores.ToChances( a, to ); break;
+			case Op.Multiply:
+				var (deep, wide) = s.Across;
+				to.Clear();
+				for ( var row = 0; row < s.Number; row++ )
+					if ( wide == 1 ) to[row] = Rows.Dot( a.Slice( row * deep, deep ), b );
+					else for ( var d = 0; d < deep; d++ ) Rows.Change<AddScaled>( to.Slice( row * wide, wide ), b.Slice( d * wide, wide ), by: a[row * deep + d] );
+				break;
+			case Op.Join: a.CopyTo( to ); break;
 		}
 	}
 
 	/// <summary>How wrong what went into a step was, from how wrong what came out of it was. It adds to whatever else was wrong with it.</summary>
-	void Undo( Tape t, in Plan.Step s, in Strip strip, int first, int count )
+	static void Undo( in Plan.Step s, ReadOnlySpan<float> to, ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> wrong, Span<float> aWrong, Span<float> bWrong )
 	{
-		if ( s.Op == Op.Layer )
+		switch ( s.Op )
 		{
-			if ( s.Then != Op.See ) foreach ( var some in Together( s.To, first, count ) ) Slope( t.Errors[s.To.Of].AsSpan( some ), t.Values[s.To.Of].AsSpan( some ), s.Then );
-			if ( s.A.Of != 0 ) Back( t, s, strip, first, count );
-			return;
-		}
-		for ( var n = first; n < first + count; n++ )
-		{
-			Span<float> wrong = t.Of( t.Errors, s.To, n ), to = t.Of( t.Values, s.To, n ), a = t.Of( t.Values, s.A, n ), aWrong = t.Of( t.Errors, s.A, n );
-			Span<float> b = s.B.Length > 0 ? t.Of( t.Values, s.B, n ) : default, bWrong = s.B.Length > 0 ? t.Of( t.Errors, s.B, n ) : default;
-			switch ( s.Op )
-			{
-				case Op.Tanh or Op.Sigmoid:
-					Slope( wrong, to, s.Op );
-					if ( s.To != s.A ) Rows.Change<AddScaled>( aWrong, wrong );
+			case Op.Tanh or Op.Sigmoid:
+				Slope( wrong, to, s.Op );
+				if ( s.To != s.A ) Rows.Change<AddScaled>( aWrong, wrong );
+				break;
+			case Op.Add:
+				Rows.Change<AddScaled>( aWrong, wrong );
+				Rows.Change<AddScaled>( bWrong, wrong, by: s.By );
+				break;
+			case Op.Times:
+				if ( b.Length == 1 )
+				{
+					Rows.Change<AddScaled>( aWrong, wrong, by: b[0] );
+					bWrong[0] += Rows.Dot( wrong, a );
 					break;
-				case Op.Add:
-					Rows.Change<AddScaled>( aWrong, wrong );
-					Rows.Change<AddScaled>( bWrong, wrong, by: s.By );
-					break;
-				case Op.Times:
-					if ( b.Length == 1 )
+				}
+				Rows.Change<AddProduct>( aWrong, wrong, b );
+				Rows.Change<AddProduct>( bWrong, wrong, a );
+				break;
+			case Op.Norm or Op.Unit:
+				// Only a change of direction matters, because however large they are they're all scaled to the same length
+				var scale = Measure( a, s.Op, stackalloc float[a.Length] );
+				Rows.Change<AddScaled>( aWrong, wrong, by: scale );
+				Rows.Change<AddScaled>( aWrong, to, by: -scale * Rows.Dot( wrong, to ) / (s.Op == Op.Norm ? a.Length : 1) );
+				if ( s.Op == Op.Norm ) Rows.Change<Shifted>( aWrong, by: -scale * Rows.Sum( wrong ) / a.Length );
+				break;
+			case Op.Softmax:
+				var usual = Rows.Dot( wrong, to );
+				Rows.Change<AddProduct>( aWrong, wrong, to );
+				Rows.Change<AddScaled>( aWrong, to, by: -usual );
+				break;
+			case Op.Multiply:
+				var (deep, wide) = s.Across;
+				for ( var row = 0; row < s.Number; row++ )
+					if ( wide == 1 )
 					{
-						Rows.Change<AddScaled>( aWrong, wrong, by: b[0] );
-						bWrong[0] += Rows.Dot( wrong, a );
-						break;
+						Rows.Change<AddScaled>( aWrong.Slice( row * deep, deep ), b, by: wrong[row] );
+						Rows.Change<AddScaled>( bWrong, a.Slice( row * deep, deep ), by: wrong[row] );
 					}
-					Rows.Change<AddProduct>( aWrong, wrong, b );
-					Rows.Change<AddProduct>( bWrong, wrong, a );
-					break;
-				case Op.Norm or Op.Unit:
-					// Only a change of direction matters, because however large they are they're all scaled to the same length
-					var scale = Measure( a, s.Op );
-					Rows.Change<AddScaled>( aWrong, wrong, by: scale );
-					Rows.Change<AddScaled>( aWrong, to, by: -scale * Rows.Dot( wrong, to ) / (s.Op == Op.Norm ? a.Length : 1) );
-					if ( s.Op == Op.Norm ) Rows.Change<Shifted>( aWrong, by: -scale * Rows.Sum( wrong ) / a.Length );
-					break;
-				case Op.Softmax:
-					var usual = Rows.Dot( wrong, to );
-					Rows.Change<AddProduct>( aWrong, wrong, to );
-					Rows.Change<AddScaled>( aWrong, to, by: -usual );
-					break;
-				case Op.Multiply:
-					int deep = a.Length / s.Number, wide = b.Length / deep;
-					for ( var row = 0; row < s.Number; row++ )
-						if ( wide == 1 )
-						{
-							Rows.Change<AddScaled>( aWrong.Slice( row * deep, deep ), b, by: wrong[row] );
-							Rows.Change<AddScaled>( bWrong, a.Slice( row * deep, deep ), by: wrong[row] );
-						}
-						else for ( var d = 0; d < deep; d++ )
-						{
-							aWrong[row * deep + d] += Rows.Dot( wrong.Slice( row * wide, wide ), b.Slice( d * wide, wide ) );
-							Rows.Change<AddScaled>( bWrong.Slice( d * wide, wide ), wrong.Slice( row * wide, wide ), by: a[row * deep + d] );
-						}
-					break;
-				case Op.Join: Rows.Change<AddScaled>( aWrong, wrong ); break;
-			}
+					else for ( var d = 0; d < deep; d++ )
+					{
+						aWrong[row * deep + d] += Rows.Dot( wrong.Slice( row * wide, wide ), b.Slice( d * wide, wide ) );
+						Rows.Change<AddScaled>( bWrong.Slice( d * wide, wide ), wrong.Slice( row * wide, wide ), by: a[row * deep + d] );
+					}
+				break;
+			case Op.Join: Rows.Change<AddScaled>( aWrong, wrong ); break;
 		}
 	}
 
@@ -277,7 +277,6 @@ public sealed unsafe class Network
 		if ( op == Op.Norm ) Rows.Change<Shifted>( off, by: -Rows.Sum( x ) / x.Length );
 		return 1f / MathF.Sqrt( Rows.Dot( off, off ) / (op == Op.Unit ? 1 : x.Length) + 1e-6f );
 	}
-	static float Measure( ReadOnlySpan<float> x, Op op ) => Measure( x, op, stackalloc float[x.Length] );
 
 	/// <summary>A step's layer, and how long the rows are that it takes from and that it puts something into.</summary>
 	(Layer Layer, int From, int To) Sizes( in Plan.Step s ) => (layers[s.Number], rows[s.A.Of], rows[s.To.Of]);
@@ -292,21 +291,20 @@ public sealed unsafe class Network
 	/// <summary>Put some samples through a layer, or as much of it as can be done yet.</summary>
 	void Across( Tape t, in Plan.Step s, in Strip strip, int first, int count )
 	{
-		var (l, from, to) = Sizes( s );
+		var (l, _, to) = Sizes( s );
 		if ( s.Starts )
 			for ( var n = first; n < first + count; n++ ) Array.Copy( Parameters, l.Biases, t.Values[s.To.Of], n * to + s.To.At, l.To );
-		fixed ( float* x = &t.Values[s.A.Of][first * from + s.A.At], y = &t.Values[s.To.Of][first * to + s.To.At], w = &Parameters[l.Weights + s.First] )
-			if ( packed is null ) Matrix.MultiplyAdd( count, l.To, s.A.Length, x, from, false, w, l.From, true, y, to );
-			else Matrix.MultiplyAdd( count, l.To, s.A.Length, x, from, 1, packed.Start + strip.Across, y, to );
+		Multiply( s, t.Values, s.A, s.To, strip.Across, first, count, true );
 	}
 
-	/// <summary>Work out how wrong a layer's inputs were from how wrong its outputs were.</summary>
-	void Back( Tape t, in Plan.Step s, in Strip strip, int first, int count )
+	/// <summary>Add one block times a layer's weights to another, or on the way back, times the same weights on their side.</summary>
+	/// <param name="ready">Where those weights are among the packed ones.</param>
+	void Multiply( in Plan.Step s, float[][] all, Block a, Block b, int ready, int first, int count, bool across )
 	{
-		var (l, from, to) = Sizes( s );
-		fixed ( float* wrong = &t.Errors[s.To.Of][first * to + s.To.At], x = &t.Errors[s.A.Of][first * from + s.A.At], w = &Parameters[l.Weights + s.First] )
-			if ( packed is null ) Matrix.MultiplyAdd( count, s.A.Length, l.To, wrong, to, false, w, l.From, false, x, from );
-			else Matrix.MultiplyAdd( count, s.A.Length, l.To, wrong, to, 1, packed.Start + strip.Back, x, from );
+		var (l, from, to) = (layers[s.Number], rows[a.Of], rows[b.Of]);
+		fixed ( float* x = &all[a.Of][first * from + a.At], y = &all[b.Of][first * to + b.At], w = &Parameters[l.Weights + s.First] )
+			if ( packed is null ) Matrix.MultiplyAdd( count, b.Length, a.Length, x, from, false, w, l.From, across, y, to );
+			else Matrix.MultiplyAdd( count, b.Length, a.Length, x, from, 1, packed.Start + ready, y, to );
 	}
 
 	/// <summary>How many samples' gradients are added up at once, so that what's needed fits in the processor's nearest memory.</summary>

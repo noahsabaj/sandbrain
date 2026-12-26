@@ -300,7 +300,7 @@ if ( noCard is null )
 			astray = new[] { astray, Math.Abs( running - all.Advantages[row] ), Math.Abs( running + next - all.Returns[row] ), all.Fresh[row] == ((look + who) % 5 == 0) ? 0 : 1, Enumerable.Range( 0, Dials.Seen ).Max( n => Math.Abs( all.Seen[row * Dials.Seen + n] - Dials.At( n, who, look ) ) ) }.Max();
 		}
 	var pieces = Enumerable.Range( 0, players * 2 ).Select( n => new Piece( n / 2 * each + n % 2 * 16, 16, n ) ).ToArray(); float[][] a = null, b = null; (ppo.Peek, twin.Peek) = (x => a = x, x => b = x);
-	foreach ( var maths in new IMaths[] { card, plain } ) maths.Learn( pieces, new Aim( average, deviation, 0.01f, 0.001f ) );
+	foreach ( var maths in new Maths[] { card, plain } ) maths.Learn( pieces, new Aim( average, deviation, 0.01f, 0.001f ) );
 	var (off, moved) = (a.Zip( b, Apart ).Max(), card.Finish().Moved); (options, got) = (options / (players * steps), got / (players * steps));
 	Check( "a game that's on the card as well is practised right", astray < 0.02 && off < 0.02 && Math.Abs( moved ) < 1e-4 && Math.Abs( options - 6 ) < 0.2 && Math.Abs( got - reward ) < 1e-4, $"{players} players, off by {astray:0.0e+0} in what they did and {off:0.0e+0} in what they learn from it, and they chose as if there were {options:0.00} options of 6" );
 }

@@ -195,7 +195,11 @@ public sealed class Plan
 	/// One thing to do. Blocks now say which row of numbers they're in. A layer with several inputs has a step for each, starting with the
 	/// biases, and at the end it can go straight on to a tanh or a sigmoid.
 	/// </summary>
-	internal readonly record struct Step( Op Op, Block To, Block A, Block B = default, int Number = 0, float By = 0f, int First = 0, int Use = 0, bool Starts = false, bool Ends = false, Op Then = Op.See );
+	internal readonly record struct Step( Op Op, Block To, Block A, Block B = default, int Number = 0, float By = 0f, int First = 0, int Use = 0, bool Starts = false, bool Ends = false, Op Then = Op.See )
+	{
+		/// <summary>If it multiplies two tables, how many numbers are in a row of each of them. The second has as many rows as there are numbers in a row of the first.</summary>
+		public (int, int) Across => (A.Length / Number, B.Length / (A.Length / Number));
+	}
 
 	/// <summary>What can be done for every moment at once, what has to wait for what's remembered from the moment before, and what comes after that.</summary>
 	internal Step[][] Steps => Arrange().steps;
