@@ -181,13 +181,17 @@ static class StudyChecks
 	static void TestReference( Action<string, bool, string> check )
 	{
 		const int steps = 16, many = Dials.Many;
-		var student = NewStudent( steps );
+		var student = new Ppo( new Kind { Sees = [Dials.Seen], Decides = [("guess", 3), ("act", 2)], Hidden = [16] }, 8 ) { Stretch = steps };
 		var kind = student.Kind;
 		using var device = student.OnCard( many );
 		var game = MaskSecond( device.Card );
-		var weights = new float[(Dials.Seen + 1) * 5];
-		weights[^5] = weights[^2] = 16f;
-		var teacher = new NeuralNet( [Dials.Seen, 5], weights ).Taught( kind.Sees, kind.Decides, kind.Rules );
+		const int outputs = 5 + 64;
+		var weights = new float[(Dials.Seen + 1) * outputs];
+		weights[^outputs] = weights[^(outputs - 3)] = 16f;
+		var teacher = new NeuralNet( [Dials.Seen, outputs], weights ).Taught( kind.Sees, [.. kind.Decides, ("estimated state", 64)], kind.Rules );
+		bool invalid = false;
+		try { _ = new GpuRival( device.Card, teacher, many, 4 ); } catch ( ArgumentException ) { invalid = true; }
+		check( "rival scope cannot exceed the available action groups", invalid, "three outputs, four requested" );
 		device.Follow( teacher, [1f, 1f] );
 		device.Practise( game, steps, .9f );
 		float[] result = null;

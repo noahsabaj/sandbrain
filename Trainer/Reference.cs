@@ -23,13 +23,15 @@ sealed partial class GpuMaths
 		int heads = Math.Min( ppo.Guess, groups.Length );
 		if ( teacher.Spread is not null || teacher.Rules != kind.Rules ||
 			!teacher.Sees.SequenceEqual( kind.Sees.Take( teacher.Sees.Count() ) ) ||
-			!teacher.Decides.SequenceEqual( kind.Decides.Take( heads ) ) ||
-			strength.Length != heads || teacher.Decides.Any( part => part.Name == "guess" ) )
+			!teacher.Decides.Take( heads ).SequenceEqual( kind.Decides.Take( heads ) ) ||
+			strength.Length != heads )
 			throw new ArgumentException( "The reference must see a prefix of the same scaled observations and predict the same actions." );
 		var weights = strength.ToArray();
 		if ( weights.Any( w => !float.IsFinite( w ) || w < 0f ) ) throw new ArgumentOutOfRangeException( nameof( strength ) );
 		if ( !weights.Any( w => w > 0f ) ) return;
-		reference = teacher;
+		// Only the action prefix participates. Removing a prediction suffix also fixes the
+		// padded device stride when the full teacher crosses a tile boundary.
+		reference = Temporal.Actions( teacher, heads );
 		retention = weights;
 		positions = new int[heads];
 		for ( int g = 0; g < heads; g++ )

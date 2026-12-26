@@ -156,7 +156,7 @@ sealed partial class GpuMaths
 			if ( !sampling ) (advantages, returns, sums) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Back( players * 12L ));
 			if ( reference is not null )
 			{
-				observer = new GpuRival( gpu, reference, players );
+				observer = new GpuRival( gpu, reference, players, retention.Length );
 				expected = gpu.Card( checked((long)rows * retained * 2) );
 			}
 			(all, isJudged, played) = (new Experience { Players = players, Rows = rows, Stretches = players * stretches }, true, (players, steps, world.Apart));
@@ -371,9 +371,16 @@ sealed class GpuRival
 
 	/// <param name="players">How many it plays for.</param>
 	public GpuRival( Gpu gpu, NeuralNet net, int players )
+		: this( gpu, net, players, net.Decides.TakeWhile( d => d.Name != "guess" ).Count() ) { }
+
+	/// <summary>Supply the number of leading action groups explicitly. The older overload retains
+	/// the original naming convention for clients that place a prediction called guess at the end.</summary>
+	public GpuRival( Gpu gpu, NeuralNet net, int players, int actionGroups )
 	{
 		(this.gpu, this.players, groups, inputs, remembers) = (gpu, players, net.Decides.Lengths, net.Sees.Total, net.Plan.Remembers);
-		does = net.Decides.TakeWhile( d => d.Name != "guess" ).Count();
+		if ( players < 1 || actionGroups < 1 || actionGroups > groups.Length )
+			throw new ArgumentException( "Expected players and at least one available action group." );
+		does = actionGroups;
 		var play = does > 0 && net.Plan.made[^1] is { Op: Op.Layer } last && last.Number == net.Plan.made.Count - 1 ? Temporal.Actions( net, does ) : net;
 		stride = Gpu.Up( play.Decides.Total );
 		network = new( gpu, "f16", new Network( play ), Gpu.Up( players ), inference: true );
