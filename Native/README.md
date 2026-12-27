@@ -104,3 +104,16 @@ Initialize the weights once. The gate biases begin with varied retention rates a
 `policy_gradient.hpp` computes a clipped policy objective with one likelihood ratio per sampled joint command. Feed the unnormalized behavior scores, current scores, sampled categories and a signed advantage. The optional penalty is KL from behavior to current policy. Use `PolicyUpdate` to sum gradients from different episodes, normalize and apply Adam. The host owns sampling, rewards and checkpoints. It can add the network's scores to an existing policy and leave that policy frozen.
 
 With tests enabled, run the `recall` executable to train from sampled terminal rewards on a delayed binary cue. The marked cue and query are specific to this synthetic check. It compares full training to a frozen recurrent core, erased state, unchanged initialization and a swapped cue. The other tests check recurrent derivatives by finite differences, causal ordering, carry of a final reward through prior steps, joint-action clipping and KL gradients. Use matched full-game comparisons to test the benefit in any particular game.
+
+## Counterfactual memory credit
+
+`counterfactual.hpp` compares alternative continuations of one state. The host owns the environment, reconstruction of the prefix, stochastic action sampling and outcome logs. Require agreement on the entire opening before computing a contrast. Keep the control fixed. A positive gap favors the intact continuation. A negative gap favors the changed continuation. Use signed win, draw and loss values of +1, 0 and −1.
+
+`Counterfactual<M,O,G>` takes the memory width, total number of logits and number of categorical groups. Its methods support two different interventions.
+
+- For a single changed command followed by normal recurrent updates, `preference` returns the paired category difference times the return gap. Groups with identical choices cancel. One can train a preference model on this signed signal.
+- For a sustained intervention, `credit` computes the log-probability gradient for the intact trajectory's joint command, weighted by the difference in returns. A whole-trajectory gap can include downstream reactions. Assigning that gap to every step is a heuristic, not an unbiased causal estimate for each action.
+
+`Normal::add` accumulates weighted sufficient statistics using the memory **before** the decision. `fit` solves a ridge regression in double precision and sets a requested training RMS change in logits. An optional constraint makes the correction vanish at the training mean as well as at zero state. Normalize only with training data, and check fresh games because sparse or noisy targets can be amplified by the requested RMS. The readout has no bias. `apply` adds its result to existing scores.
+
+Alternatively, pass the paired signal back through `Gated::backward`. Use `carryOnly` on accumulated gradients to limit updates to the columns that multiply old state. Start from fresh optimizer moments and disable weight decay. With zero incoming memory the new network must then produce exactly the base output. Compare against the original full actor, the identical trained actor with the bank erased at each decision, and a matched state swap before attributing improvement to a useful memory of the opponent.
