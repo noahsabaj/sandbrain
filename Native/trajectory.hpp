@@ -31,9 +31,6 @@ inline void categorical(const Command &c, float *x) {
         x += bins[i];
     }
 }
-inline float logistic(float x) {
-    return 1.f / (1.f + std::exp(-x));
-}
 inline void nonlinearity(float *x, int n) {
 #ifdef __APPLE__
     vvtanhf(x, x, &n);

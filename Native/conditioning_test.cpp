@@ -1,5 +1,7 @@
 // Synthetic targets. No Duel assets or opponent IDs enter these tests.
 #include "response_fit.hpp"
+#include "test_helpers.hpp"
+using sb::test::rejects;
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -14,14 +16,6 @@ using Memory = Head::Memory;
 constexpr array<int, 2> sizes{2, 3};
 constexpr float nanValue = std::numeric_limits<float>::quiet_NaN();
 
-template <class F> void rejects(F attempt, const char *what) {
-    try {
-        attempt();
-    } catch (const std::exception &) {
-        return;
-    }
-    throw std::logic_error(what);
-}
 
 void modulation() {
     const array<float, 5> raw{2, -1, 5, 4, -2};

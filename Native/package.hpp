@@ -37,6 +37,7 @@ using std::span;
 using std::string;
 using std::vector;
 using half = _Float16;
+inline float logistic(float x) { return 1.f / (1.f + std::exp(-x)); }
 static_assert(sizeof(half) == 2 && sizeof(float) == 4 && std::endian::native == std::endian::little);
 inline void require(bool ok, const string &msg) {
     if (!ok)

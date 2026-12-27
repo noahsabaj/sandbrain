@@ -1,19 +1,13 @@
 // A small, non-square recurrent cell. No checkpoints or training data required.
 #include "gated.hpp"
+#include "test_helpers.hpp"
+using sb::test::closeEnough;
 namespace {
 using namespace sb;
 constexpr int inputs = 3, units = 5, outputs = 2, length = 8;
 using Cell = Gated<inputs, units, outputs>;
 using Sequence = array<float, length * inputs>;
 using Errors = array<float, length * outputs>;
-void closeEnough(double actual, double expected, const string &label, double eps = 2.e-6) {
-    if (!std::isfinite(actual) || !std::isfinite(expected) ||
-        std::abs(actual - expected) > eps * (1 + std::abs(expected))) {
-        std::ostringstream why;
-        why << label << " expected " << expected << ", got " << actual;
-        throw std::runtime_error(why.str());
-    }
-}
 
 // Independent, double-precision reference. All units read the *same* old state.
 void recurrence(const Cell &net, const Sequence &observations) {
