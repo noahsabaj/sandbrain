@@ -129,31 +129,6 @@ that plays almost at random by 34 goals to 4 in 72 minutes of play. To teach the
 
 Open it in the s&box editor once first, so that it's compiled, and again afterwards to watch them.
 
-### Give them senses
-
-`Look` can add anything you like, but you don't have to work out what matters. Give them eyes, ears and
-skin, and they'll learn what to make of it:
-
-    readonly Eyes eyes = new() { Kinds = ["enemy", "door"] };       // tags they can tell apart
-    readonly Ears ears = new() { Kinds = ["footstep"] };
-    readonly Skin skin = new();
-
-    protected override void Look( Senses see )
-    {
-        eyes.Look( see, Scene, head, GameObject );
-        ears.Listen( see, Scene, head, GameObject );
-        skin.Feel( see, Scene, WorldTransform, velocity, GameObject );
-    }
-
-- **`Eyes`** see a coarse picture, finest straight ahead: how near things are, and what kind they are. They
-  can't see behind them or through walls. It works without graphics. Walls that don't move should have `Static` ticked on
-  their colliders, because then looking around costs next to nothing. It's right to within about 8 units, or 24 in a very big level.
-- **`Ears`** hear which direction a noise came from and how loud it was, and it's quieter through walls. Tell
-  them about noises with `Noises.Make( Scene, position, loudness, "footstep", by: GameObject )`.
-- **`Skin`** feels what's pressing against each side, the ground, and knocks.
-
-The same senses do for any game, and players can be fooled by the things that would fool a person.
-
 ### Give them a memory
 
     public override int Memory => 64;
@@ -225,22 +200,6 @@ Custom on-card trainers can call `OnCard( players, sampling: true )` and `Collec
 - `Follow(teacher, weights)` sets an optional reference policy before the first on-card rollout. Supply one nonnegative cross-entropy weight per control group. The teacher reads the matching observation prefix with its own memory. Only the matching leading actions are retained. Prediction outputs after those actions are removed when the output layer can be sliced. Zero-weight and masked groups receive no penalty. Compare match quality and capability retention with the extra training cost measured. The reference is absent at inference.
 - `GpuRival(gpu, net, players, actionGroups)` accepts the exact number of leading control groups. This works even when a control is named `guess`. The older constructor keeps its original name convention.
 - `Statistics()` reads metrics and resets the counters. Request `Statistics( true )` or `Finish()` before exporting the latest parameters.
-
-### What they're worth
-
-Senses are more to learn from than a list of the right numbers, so add them for how players behave, not to
-save time. In a hide and seek with a seeker and three hiders, all trained for 15 minutes with nothing but
-their senses, this is how many of the three were found when one was switched off. Normally it was 0.9.
-
-| Without | the seeker found | from the hiders |
-|---|---|---|
-| Sight | 0.0 | 1.6 |
-| Touch | 0.2 | 1.6 |
-| Hearing | 0.8 | 1.4 |
-| Memory | 0.8 | 0.9 |
-
-Memory made no difference there. It's essential when the answer depends on something seen earlier, as in the
-tests, but players only learn to use it if it pays, and that can take longer than everything else.
 
 ### If they aren't getting better
 
@@ -319,8 +278,8 @@ Windows, or on a card from AMD or Intel.
 
 | Folder | |
 |---|---|
-| `Runtime/` | The networks, in plain C# with no s&box in it. In folders of their own: learning during play, and voices |
-| `Game/` | What needs s&box: finding the networks, and in folders of their own `LearnedPlayer`, senses and voices |
+| `Runtime/` | The networks, in plain C# with no s&box in it. In folders of their own: practising, and learning during play |
+| `Game/` | What needs s&box: finding the networks, and in a folder of its own `LearnedPlayer` |
 | `Trainer/` | PPO, for learning from millions of tries |
 | `Practice/` | The program that runs your game and teaches it |
 | `Playtest/` | The program that plays your game and reports on it |
@@ -333,8 +292,6 @@ which parts you want, and it remembers for next time:
 |---|---|
 | `core` | Only the networks: thinking, choosing and remembering |
 | `players` | `LearnedPlayer`, and practice |
-| `senses` | Eyes, ears and skin for them |
-| `voices` | Throats, and ears that hear what's really there |
 | `live` | Learning from the person playing |
 | `trainer` | For a program of your own that teaches them. It goes in `Sandbrain`, beside `Code`, where s&box doesn't compile it |
 
