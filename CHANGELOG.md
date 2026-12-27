@@ -5,6 +5,7 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 
 ## Unreleased
 
+- `Babble/` is gone: nothing used it any more.
 - Allow device-side experiments to sample a rival after observing its scores. Use separate random streams for the two roles in paired simulations.
 - Support study-specific additions to the card policy gradient. A build without the optional partial method emits no extra call.
 
