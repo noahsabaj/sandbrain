@@ -13,7 +13,6 @@ public static partial class DiscoveryFit
         double[] MeanHorizon, double[] Variation, double PredictMse, double ConstantMse,
         double OutcomeMse, double NullMse, double TimingChange, double SignalChange );
 
-    static float Carry( float x ) => 1f/(1f+MathF.Exp(-x));
     // Backward temporal scan, closed at the end of the *current* trajectory.
     // At the last observation the stopping probability is one.
     internal static void Summarize( ReadOnlySpan<float> activations, Span<float> targets, int channels )
@@ -25,7 +24,7 @@ public static partial class DiscoveryFit
             {
                 float x=MathF.Tanh(activations[2*at+k]);
                 if(at+channels==targets.Length)targets[at+k]=x;
-                else targets[at+k]=x+Carry(activations[2*at+channels+k])*(targets[at+channels+k]-x);
+                else targets[at+k]=x+Scores.Probability(activations[2*at+channels+k])*(targets[at+channels+k]-x);
             }
     }
 
@@ -40,7 +39,7 @@ public static partial class DiscoveryFit
             {
                 float c=MathF.Tanh(activations[2*at+k]);
                 bool last=at+width==targets.Length;
-                float g=last ? 0 : Carry(activations[2*at+width+k]);
+                float g=last ? 0 : Scores.Probability(activations[2*at+width+k]);
                 gradient[2*at+k]=direction[k]*(1-g)*(1-c*c);
                 gradient[2*at+width+k]=last ? 0 : direction[k]*g*(1-g)*(targets[at+width+k]-c);
                 direction[k]*=g;
@@ -163,7 +162,7 @@ public static partial class DiscoveryFit
                 {
                     for(int k=0;k<n;k++)
                     {
-                        double v=Carry(raw[t*2*n+n+k]);
+                        double v=Scores.Probability(raw[t*2*n+n+k]);
                         sum[k]+=v;second[k]+=v*v;
                     }
                     samples++;

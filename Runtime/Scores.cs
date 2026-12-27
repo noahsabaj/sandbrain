@@ -5,6 +5,10 @@ namespace Sandbrain;
 /// <summary>Helpers for turning a network's scores into chances and choices.</summary>
 public static class Scores
 {
+	/// <summary>Chance of continuing when the other choice has a zero logit.</summary>
+	public static float Probability(float score,float bound=float.PositiveInfinity)
+		=> 1f/(1f+MathF.Exp(-Math.Clamp(score,-bound,bound)));
+
 	/// <summary>Turn scores into chances that add up to 1.</summary>
 	public static void ToChances( ReadOnlySpan<float> scores, Span<float> chances, float temperature = 1f )
 	{
@@ -33,7 +37,7 @@ public static class Scores
 		return log;
 	}
 
-	static int Choose( ReadOnlySpan<float> scores, float temperature, float random, out float chance )
+	internal static int Choose( ReadOnlySpan<float> scores, float temperature, float random, out float chance )
 	{
 		Span<float> chances = stackalloc float[scores.Length];
 		ToChances( scores, chances, MathF.Max( temperature, 0.0001f ) );

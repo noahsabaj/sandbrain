@@ -46,17 +46,6 @@ public static partial class DiscoveryFit
     }
     static (int Game,int Offset)[] Positions( ExperienceStream[] source,int after )
         => source.SelectMany((g,i)=>Enumerable.Range(0,Math.Max(g.Steps-after,0)).Select(k=>(i,k))).ToArray();
-    static void Describe( Span<float> row, int[] sizes, ReadOnlySpan<byte> choices )
-    {
-        row.Clear();
-        int pos=0;
-        for(int g=0;g<sizes.Length;g++)
-        {
-            row[pos+choices[g]]=1;
-            pos+=sizes[g];
-        }
-    }
-
     // Learn a small dictionary of complete command sequences. Snap each
     // centroid to an actual sample for a feasible joint command in each step.
     static byte[][] Proposals( Random rng,ExperienceStream[] games,int[] sizes,int paths,int depth )
@@ -134,7 +123,7 @@ public static partial class DiscoveryFit
         var dynamics=FitRows(rng,[z+actions,64,z],steps*2,times.Length,(i,x,y)=>{
             var (g,t)=times[i];
             games[g].Code.AsSpan(t*z,z).CopyTo(x);
-            Describe(x[z..],sizes,fit[g].Choices.AsSpan(t*sizes.Length,sizes.Length));
+            Simulation.DescribeMove(x[z..],sizes,fit[g].Choices.AsSpan(t*sizes.Length,sizes.Length));
             for(int j=0;j<z;j++)y[j]=games[g].Code[(t+1)*z+j]-x[j];
         },.0025f);
         var outcome=FitRows(rng,[z,32,1],steps,rows.Length,(i,x,y)=>{
@@ -169,7 +158,7 @@ public static partial class DiscoveryFit
                     var at=arm==0?state:placebo;
                     at.CopyTo(change.Input,0);
                     var move=arm==0?g.Game.Choices.AsSpan((t+h)*sizes.Length,sizes.Length):fit[alt.Game].Choices.AsSpan(alt.Offset*sizes.Length,sizes.Length);
-                    Describe(change.Input.AsSpan(z),sizes,move);
+                    Simulation.DescribeMove(change.Input.AsSpan(z),sizes,move);
                     var delta=change.Think();
                     for(int j=0;j<z;j++)
                     {

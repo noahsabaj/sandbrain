@@ -413,6 +413,41 @@ to test zero gain, pooled paths, rearranged alternatives or removed value estima
 Check both the decisions on identical observations and full match outcomes. A lower
 prediction error alone cannot establish that a player plans.
 
+### Adaptive simulation
+
+`InteractionModel` predicts simultaneous play in the latent coordinates of an existing
+encoder. `PairedGame` contains two local views and the observed commands from training.
+`DiscoveryFit.LearnInteraction` fits four networks. They estimate the other view from
+your own, propose moves conditioned on a possible destination, predict a reply and
+advance the two latent states. Both sides use the same categorical command schema.
+During play `Simulation.Observe` needs only the live actor's own features.
+
+`DiscoveryFit.LearnStopping` trains a match-outcome estimate and a continuation
+probability on disjoint games. It optimizes the expected error of stopping at
+each simulated depth plus a price per transition and an entropy term. The limit
+is a compute cap. The return at each depth forecasts the eventual match outcome. The optional `DiscoveryFit.LearnRanking` scores alternatives
+from matched simulator forks by regressing differences in terminal results.
+Keep independent games for evaluation. These objectives need separate checks
+for predicting observations, choosing better moves and winning games.
+
+Create one `Imagining` workspace per player per match. First sample the original
+command. Then call `Decide` before decoding any joint controls.
+
+```csharp
+var search = new Imagining(policy, actor.Decides.Lengths, searchSeed);
+// At each legal decision, after the normal Think and action sample
+search.Decide(thinker.OnItsMind, thinker.Output, command);
+```
+
+On a search turn, the first proposal is the live sample. Other proposals combine
+the original scores with a learned conditional distribution. A compatibility
+estimate decides whether to keep the last selected latent destination. Rollouts
+share random draws across alternatives. Matching first moves therefore share
+a complete simulation. `Considered` counts steps including these duplicate paths,
+while `Computed` counts actual transitions. Diagnostics are workspace views, so
+copy them before the next turn if you want a permanent trace. Reset the workspace
+by starting a new instance for a new match. `Reset()` clears only the carried goal.
+
 ### Rare controls in GPU training
 
 When an environment marks some controls as available only occasionally, a custom GPU trainer can call `BalanceAvailability(maximum, uniform)` once on its `GpuMaths` instance after the first training rollout. It counts eligible rows per action group, excluding padding, bootstrap values and auxiliary predictions. It returns the measured fractions and the weights it will use. Leave it off for ordinary PPO.

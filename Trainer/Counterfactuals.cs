@@ -60,7 +60,7 @@ public static partial class DiscoveryFit
             var seq=codes[b%paths];
             for(int t=0;t<seq.Length;t++)if(seq[t]>=sizes[t%sizes.Length])throw new ArgumentException("Bad control.");
             for(int t=0;t<depth;t++)
-                Describe(solver.Input.AsSpan(b*solver.Inputs+dim+t*actions,actions),sizes,
+                Simulation.DescribeMove(solver.Input.AsSpan(b*solver.Inputs+dim+t*actions,actions),sizes,
                     seq.AsSpan(t*sizes.Length,sizes.Length));
         }
         var target=new float[n*width];

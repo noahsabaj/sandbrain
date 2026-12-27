@@ -39,6 +39,7 @@ static class StudyChecks
 		CheckInputs( check );
 		PlasticChecks.Run( check );
 		DiscoveryChecks.Run( check );
+		ThinkingChecks.Run( check );
 		foreach ( var coupled in new[] { false, true } )
 		{
 			var plan = Temporal.Clocked( 15, [32, 16], 8, 8, 6, coupled );
