@@ -92,6 +92,35 @@ static class PlasticChecks
 		catch ( ArgumentException ) { caught = true; }
 		check( "growth rejects a smaller layer", caught, "32 to 16" );
 
+		var feed = new Ppo( new Kind { Sees = [14], Decides = combo.Decides, Hidden = [32, 16], Rules = "r", Name = "instant" }, 750 );
+		bool protectedValue = false;
+		try { Ppo.GrowFeedback( feed.Keep(), combo, 13 ); }
+		catch ( ArgumentException ) { protectedValue = true; }
+		var upgraded = Ppo.GrowFeedback( feed.Keep(), combo, 13, freshValue: true );
+		var sourceHead = new Thinker( feed.ForGame() ); var newHead = new Thinker( upgraded.ForGame() );
+		var extra = Ppo.GrowFeedback( student.Keep(), KindOf( 64, 32, 8 ), 427, encoder: feed.ForGame() );
+		var parallel = new Thinker( extra.ForGame() );
+		var retained = new Thinker( student.ForGame() );
+		float peak = 0, mismatch = 0;
+		static float Delta( ReadOnlySpan<float> a, ReadOnlySpan<float> b )
+		{
+			if ( a.Length != b.Length ) return float.PositiveInfinity;
+			float biggest = 0;
+			for ( int i = 0; i < a.Length; i++ ) biggest = Math.Max( biggest, Math.Abs( a[i] - b[i] ) );
+			return biggest;
+		}
+		for ( int t = 0; t < 48; t++ )
+		{
+			Values( 14 ).CopyTo( sourceHead.Input, 0 );
+			foreach ( var destination in new[] { newHead, parallel, retained } ) sourceHead.Input.CopyTo( destination.Input, 0 );
+			peak = Math.Max( peak, Delta( sourceHead.Think(), newHead.Think() ) );
+			mismatch = Math.Max( mismatch, Delta( parallel.Think(), retained.Think() ) );
+			mismatch = Math.Max( mismatch, Delta( parallel.OnItsMind[16..32], sourceHead.OnItsMind ) );
+		}
+		check( "adding memory preserves a feedforward policy and starts a fresh critic only when requested",
+			protectedValue && peak < 1e-6f && newHead.Remembered.Any( x => Math.Abs( x ) > 1e-6f ) && upgraded.Notes.ContainsKey( "fresh value" ), $"max error {peak:g4}" );
+		check( "growing with additional features reproduces both hidden features and original outputs", mismatch < 1e-6f, $"max error {mismatch:g4}" );
+
 		var attention = new NeuralNet( Attention.Read( 7, 4, 12, 15, 8, 6, 4 ), rng );
 		var query = new Thinker( attention );
 		Values( query.Input.Length ).CopyTo( query.Input, 0 );

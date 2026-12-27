@@ -364,6 +364,8 @@ It's a shell script, so on Windows run it from Git Bash or WSL.
 
 `Plastic.Gate` writes a conditional correction into an independent last layer. Supply a projection of its existing features or the concatenation of the scaled input and those features, an intercept and one change per output. The new projection is passed through a sigmoid and multiplied by that direction. The original actor is unchanged. Keep a separate training checkpoint and verify the packaged result against fresh games.
 
+An actor with two feedforward hidden layers can gain feedback through `GrowFeedback` with `freshValue: true`. The old critic consumes observations and the new one consumes hidden features. Warm the new critic before updating the actor. With `encoder:` set to a compatible feedforward network, expansion can reuse exactly its two hidden layers. The extra widths must match that encoder. Its output weights are ignored. The original action distribution stays intact and subsequent training can use the extra features.
+
 ### Rare controls in GPU training
 
 When an environment marks some controls as available only occasionally, a custom GPU trainer can call `BalanceAvailability(maximum, uniform)` once on its `GpuMaths` instance after the first training rollout. It counts eligible rows per action group, excluding padding, bootstrap values and auxiliary predictions. It returns the measured fractions and the weights it will use. Leave it off for ordinary PPO.

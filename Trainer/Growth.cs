@@ -11,8 +11,14 @@ public sealed partial class Ppo
 	/// New features start disconnected from all old outputs. They receive gradients as training resumes.
 	/// An optional output map assigns each new score the sum of a group of old scores.
 	/// Use a Cartesian product to preserve the starting action distribution when coupling controls.
+	/// A two-hidden-layer feedforward actor can gain memory with freshValue set. Its
+	/// old critic read raw observations and the new critic reads latent features, so it
+	/// is reinitialized. Warm that critic before taking further actor steps.
+	/// Optional encoder supplies only the two hidden layers of a compatible feedforward
+	/// network. The extra units start with no effect on the policy or the value function.
 	/// </summary>
-	public static Ppo GrowFeedback( byte[] kept, Kind larger, int seed, int stretch = 64, int[][] logits = null )
+	public static Ppo GrowFeedback( byte[] kept, Kind larger, int seed, int stretch = 64, int[][] logits = null,
+		bool freshValue = false, NeuralNet encoder = null )
 	{
 		var source = NeuralNet.Load( kept );
 		if ( source.Rules != larger.Rules || Parts.Difference( source.Sees, larger.Sees ) != null ||
@@ -24,10 +30,11 @@ public sealed partial class Ppo
 		static (int First, int Second, int Memory, bool Dynamic) Read( Plan p )
 		{
 			var l = p.Layers;
-			if ( l.Length is not (4 or 5) || p.Remembers <= 0 )
-				throw new ArgumentException( "Expected a single feedback bank." );
+			if ( p.Remembers == 0 ? l.Length != 3 : l.Length is not (4 or 5) )
+				throw new ArgumentException( "Expected two hidden layers and at most one feedback bank." );
 			int x = p.Seen.Length, a = l[0].To, b = l[1].To, m = p.Remembers, y = p.Out.Length;
-			var expected = l.Length == 4 ? Temporal.Feedback( x, a, b, m, y ) : Plastic.Programmed( x, a, b, m, y );
+			var expected = m == 0 ? Plan.Usual( [x, a, b, y] ) :
+				l.Length == 4 ? Temporal.Feedback( x, a, b, m, y ) : Plastic.Programmed( x, a, b, m, y );
 			// Initialization offsets never participate in inference.
 			static string Body( Plan graph ) => string.Join( ";", graph.ToString().Split( "; " ).Where( t => !t.StartsWith( "Lean ", StringComparison.Ordinal ) ) );
 			if ( Body( expected ) != Body( p ) ) throw new ArgumentException( "Unexpected feedback topology." );
@@ -35,6 +42,8 @@ public sealed partial class Ppo
 		}
 		var (x, y, memory, dynamic) = Read( source.Plan );
 		var (u, v, width, programmed) = Read( larger.Plan );
+		if ( width == 0 || memory == 0 && !freshValue )
+			throw new ArgumentException( "Adding feedback requires a recurrent destination and a fresh latent-input critic." );
 		if ( x > u || y > v || memory > width || dynamic && !programmed || larger.Hidden is not { Length: 2 }
 			|| larger.Hidden[0] != u || larger.Hidden[1] != v )
 			throw new ArgumentException( "Expand the hidden sizes and memory without shrinking the readout." );
@@ -52,6 +61,7 @@ public sealed partial class Ppo
 		var gates = Follow( memory, width, memory );
 		foreach ( var (from, to, actor) in new[] { (old.policy, grown.policy, true), (old.value, grown.value, false) } )
 		{
+			if ( !actor && freshValue ) continue;
 			var before = from.Pieces( "" );
 			var after = to.Pieces( "" );
 			for ( int piece = 0; piece < 3; piece++ )
@@ -77,9 +87,18 @@ public sealed partial class Ppo
 				{
 					Copy( 0, 0, First( source.Sees.Total ), First( x ) );
 					Copy( 1, 1, Follow( x, u, memory ), First( y ) );
-					Copy( 2, 2, Follow( y, v, memory ), gates );
+					if ( memory > 0 ) Copy( 2, 2, Follow( y, v, memory ), gates );
+					else if ( piece == 0 )
+					{
+						// Every new channel initially writes at the same rate. The
+						// candidate paths remain random and the readout ignores them.
+						int first = to.Plan.Layers.Take( 2 ).Sum( l => (l.From + 1) * l.To );
+						int columns = to.Plan.Layers[2].From;
+						Array.Clear( b, first, width * columns );
+						Array.Clear( b, first + 2 * width * columns, width );
+					}
 					if ( dynamic ) Copy( 3, 3, First( y ), First( memory ) );
-					if ( logits == null ) Copy( dynamic ? 4 : 3, programmed ? 4 : 3, mind, First( source.Decides.Total ) );
+					if ( logits == null ) Copy( from.Plan.Layers.Length - 1, to.Plan.Layers.Length - 1, mind, First( source.Decides.Total ) );
 					else
 					{
 						// A joint categorical energy starts as a sum of independent logits.
@@ -110,6 +129,32 @@ public sealed partial class Ppo
 			to.Changed();
 		}
 		grown.Notes["growth parent"] = source.Id;
+		if ( freshValue ) grown.Notes["fresh value"] = "true";
+		if ( encoder != null )
+		{
+			var (units, features, recurrence, _) = Read( encoder.Plan );
+			if ( recurrence != 0 || units != u - x || features != v - y || encoder.Rules != source.Rules ||
+				!encoder.Sees.SequenceEqual( source.Sees ) || !source.Middle.AsSpan().SequenceEqual( encoder.Middle ) ||
+				!source.Spread.AsSpan().SequenceEqual( encoder.Spread ) )
+				throw new ArgumentException( "Match the new widths, observation scaling and rules with a feedforward encoder." );
+			// Copy a new diagonal block. The new features consume no old units and
+			// no memory. Every connection is trainable, including the initial zeros.
+			int input = source.Sees.Total;
+			var values = encoder.GetParameters();
+			var parameters = grown.policy.Parameters;
+			Array.Copy( values, 0, parameters, x * input, units * input );
+			Array.Copy( values, units * input, parameters, u * input + x, units );
+			int fromAt = (input + 1) * units, toAt = (input + 1) * u, step = u + width;
+			for ( int i = 0; i < features; i++ )
+			{
+				int at = toAt + (i + y) * step;
+				Array.Clear( parameters, at, step );
+				Array.Copy( values, fromAt + i * units, parameters, at + x, units );
+			}
+			Array.Copy( values, fromAt + features * units, parameters, toAt + v * step + y, features );
+			grown.policy.Changed();
+			grown.Notes["input features"] = encoder.Id;
+		}
 		return grown;
 	}
 }
