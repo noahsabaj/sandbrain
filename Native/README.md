@@ -29,3 +29,9 @@ A Lookahead with no evaluator keeps its original decision rule. Explicit forecas
 ## Fitting on completed games
 
 `Readout` retrains only the last 128 coefficients from paired match outcomes. Pass each distinct command once, with the actor's first choice first. Keep all samples from one match under the same start key. Five grouped folds estimate the regularization strength and the 90th percentile of predicted improvements. The reported cross-validation error helped select the model. Use new game keys to evaluate it against both the parent and a control that rotates forecasts between commands.
+
+## Equivalent first commands
+
+`distinctAlternatives` takes an ordered set of commands, a function that maps each one to its effective controls in the current state, a sampler and a retry limit. Set the limit to zero to keep the first representative of each group. Remaining duplicates reuse that representative’s simulation. Positive limits sample replacement moves using a separate random stream. This can change strength substantially. Only discard a control if it cannot affect the entire first command window.
+
+The optional `Imagining.PrepareAlternatives` partial method is the integration point for a game or offline host. It runs after proposals are sampled and before rollout. Leave it unimplemented for existing behavior. The Duel experiment implements it only in the instrumented trial host. No game-specific rules enter the library.

@@ -1,5 +1,6 @@
 // Synthetic counterfactuals only. Exercise both inference and the training gradient.
 #include "readout.hpp"
+#include "alternatives.hpp"
 #include <unistd.h>
 using namespace sb;
 
@@ -127,7 +128,25 @@ static void terminalFit(Network model) {
             "incorrect terminal coefficients");
 }
 
+static void merging() {
+    // The last digit is an inactive control. A retry must not displace
+    // a later move when its original class already exists in the batch.
+    array<int, 4> original{31, 39, 17, 15};
+    auto signature = [](int v) { return v / 10; };
+    auto moves = original;
+    auto skip = distinctAlternatives(
+        moves, signature, []() -> int { throw std::runtime_error("unrequested draw"); }, 0);
+    require(skip.unique == 2 && moves == array<int, 4>{31, 31, 17, 17}, "incorrect alias selection");
+    moves = original;
+    array<int, 4> replacements{18, 41, 42, 39};
+    int index = 0;
+    auto refill = distinctAlternatives(moves, signature, [&]() { return replacements.at(index++); }, 2);
+    require(refill.refilled == 1 && refill.attempts == 4 && moves == array<int, 4>{31, 41, 17, 17},
+            "retry limit or priority changed");
+}
+
 int main() try {
+    merging();
     Network net;
     net.layers = {{common, units}, {effect, units}, {2 * units, 1}};
     DecisionFit model(net, 1909);

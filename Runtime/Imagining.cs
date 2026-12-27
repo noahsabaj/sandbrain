@@ -116,9 +116,12 @@ public sealed partial class Imagining
                 col+=groups[g];
             }
         }
+        PrepareAlternatives(starts,proposal);
         Roll(prior);
         Select(scores,chosen);
     }
+    // No calls are emitted unless a host supplies the optional intervention.
+    partial void PrepareAlternatives(Span<byte> commands,ReadOnlySpan<float> distribution);
     // Offline valuation uses exactly the same simulator, but can provide the
     // candidate controls actually executed in a matched training experiment.
     public void Examine(ReadOnlySpan<float> features,ReadOnlySpan<byte> moves)
