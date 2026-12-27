@@ -182,7 +182,7 @@ sealed partial class GpuMaths : Maths
 
 	/// <summary>Protect a subset of the policy during card-side practice. The value
 	/// function remains trainable. True marks the weights the optimizer may change.</summary>
-	internal void RestrictPolicy( bool[] open ) => policy.Restrict( open );
+	internal void RestrictPolicy( bool[] open, bool skipProtected = true ) => policy.Restrict( open, skipProtected );
 
 	/// <param name="onlyJudge">Only learn how good things are, and go on playing the same.</param>
 	public void Learn( ReadOnlySpan<Piece> batch, Aim aim, bool onlyJudge )
@@ -229,7 +229,7 @@ sealed partial class GpuMaths : Maths
 					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some, expected.Address );
 
 				// Both of them go back at the same time, a stage at a time
-				var (one, two) = (policy.Backward( list, some, along ).GetEnumerator(), value.Backward( list, rows, 1 ).GetEnumerator());
+				var (one, two) = (policy.Backward( list, some, along, ppo.Peek != null ).GetEnumerator(), value.Backward( list, rows, 1 ).GetEnumerator());
 				while ( true )
 				{
 					list.Wait();

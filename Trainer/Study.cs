@@ -106,7 +106,19 @@ public sealed partial class Ppo
 	void Hire( PpoSettings s )
 	{
 		crew = new Crew( s.Workers );
-		maths = s.Graphics ? new GpuMaths( this, crew, policy, value ) : new Processor( this, crew, policy, value );
+		try
+		{
+			// Fragment evaluation visits a tile of complete stretches at once,
+			// even when a stateless policy learns one decision at a time.
+			int workspace = s.Graphics ? Math.Max( checked( Gpu.Tile * Stretch ), Math.Clamp( s.BatchSize, 1, 65536 ) ) : 0;
+			maths = s.Graphics ? new GpuMaths( this, crew, policy, value, workspace: workspace ) : new Processor( this, crew, policy, value );
+		}
+		catch
+		{
+			crew.Dispose();
+			crew = null;
+			throw;
+		}
 	}
 
 	/// <summary>Let the threads go. The next time there's anything to learn, others are hired.</summary>
@@ -207,7 +219,8 @@ public sealed partial class Ppo
 		for ( var epoch = 0; epoch < s.Epochs; epoch++ )
 		{
 			luck.Shuffle( pieces );
-			for ( var from = 0; from + batch <= pieces.Length; from += batch ) maths.Learn( pieces.AsSpan( from, batch ), aim );
+			for ( var from = 0; from < pieces.Length; from += batch )
+				maths.Learn( pieces.AsSpan( from, Math.Min( batch, pieces.Length - from ) ), aim );
 		}
 	}
 }

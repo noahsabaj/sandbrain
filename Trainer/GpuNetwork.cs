@@ -373,11 +373,23 @@ sealed class GpuNetwork
 	/// And back again, from how wrong what it decided was, adding up how all the weights should have been different. It comes in stages, that have to wait
 	/// for each other. Whatever's in one stage can happen at the same time, and so can a stage of another network.
 	/// </summary>
-	public IEnumerable<Action> Backward( Gpu.List list, int stretches, int moments )
+	public IEnumerable<Action> Backward( Gpu.List list, int stretches, int moments, bool inspectAll = false )
 	{
 		if ( inference ) throw new InvalidOperationException( "Inference only" );
 		var all = stretches * moments;
 		if ( all % Least != 0 ) throw new ArgumentException( $"It takes a multiple of {Least} decisions" );
+		var needed = inspectAll ? null : layerActive;
+		if ( needed != null )
+		{
+			if ( !needed.Contains( true ) ) yield break;
+			// An independent affine readout already has its output errors. No input
+			// errors or recurrent adjoints are needed when this is the only update.
+			if ( readoutOnly != null )
+			{
+				yield return () => Slope( list, readoutOnly, all );
+				yield break;
+			}
+		}
 		if ( plan.Untidy.Count > 0 || remembers > 0 ) yield return () =>
 		{
 			foreach ( var id in plan.Untidy ) gpu.Move( list, 0, Wrong( plan.Things[id].Home ), (long)all * Gpu.Up( plan.Things[id].Size ) * Kernel.Bytes( plan.Things[id].Wrong ) );
@@ -402,7 +414,10 @@ sealed class GpuNetwork
 			var turns = plan.Parts[part];
 			if ( turns.Length == 0 ) continue;
 			yield return () => { Slopes(); Through( list, turns, stretches, moments, follows, true ); };
-			foreach ( var x in turns.SelectMany( t => t ).Select( r => r.All[0] ).Where( x => x.IsLayer && plan.Matters( x ) ) ) ready.Enqueue( x );
+			// Still propagate through protected layers to train earlier weights.
+			// Only their own parameter derivative can be omitted here.
+			foreach ( var x in turns.SelectMany( t => t ).Select( r => r.All[0] ).Where( x => x.IsLayer && plan.Matters( x ) ) )
+				if ( needed == null || needed[x.Layer] ) ready.Enqueue( x );
 		}
 		while ( ready.Count > 0 ) yield return Slopes;
 	}
@@ -435,11 +450,13 @@ sealed class GpuNetwork
 	const int Groups = 64, Each = 256;
 
 	Gpu.Memory trainable;
+	bool[] layerActive;
+	GpuPlan.Thing readoutOnly;
 
 	/// <summary>Use checkpoint order. Protected parameters and both their moments stay
 	/// unchanged, and their gradients do not contribute to global norm clipping.
 	/// Bind once for the lifetime of this optimizer. Reapply after loading a checkpoint.</summary>
-	internal void Restrict( bool[] open )
+	internal void Restrict( bool[] open, bool skipProtected = true )
 	{
 		if ( inference || trainable.Bytes != 0 ) throw new InvalidOperationException( "Restrict a trainable network only once." );
 		if ( open == null || open.Length != net.Parameters.Length ) throw new ArgumentException( "Supply one flag per parameter." );
@@ -447,6 +464,20 @@ sealed class GpuNetwork
 		Arrange( Array.ConvertAll( open, x => x ? 1f : 0f ), flags, false );
 		trainable = gpu.Card( total );
 		gpu.Send<byte>( Array.ConvertAll( flags, x => (byte)x ), trainable );
+		if ( !skipProtected ) return;
+		layerActive = new bool[shapes.Length];
+		int start = 0;
+		for ( int i = 0; i < shapes.Length; i++ )
+		{
+			int length = (shapes[i].From + 1) * shapes[i].To;
+			layerActive[i] = open.AsSpan( start, length ).Contains( true );
+			start += length;
+		}
+		var last = plan.Things[plan.Out.Of];
+		if ( last.IsLayer && last.Home == plan.Out && last.Slope == null &&
+			layerActive[last.Layer] && layerActive.Count( v => v ) == 1 &&
+			plan.Things.Count( t => t.Layer == last.Layer ) == 1 )
+			readoutOnly = last;
 	}
 
 	/// <summary>One step of Adam, with the gradient limited to a length, just as <see cref="Network.StepSlice"/> does it. If the numbers got too big for 16 bits, nothing changes.</summary>

@@ -140,14 +140,17 @@ static class StudyChecks
 		var train = new GpuPlan( f, "f16", 8192, 16 );
 		var frozen = new GpuPlan( f, "f16", 8192, 16, true );
 		check( "inference skips the backward workspace", frozen.Bytes < train.Bytes && frozen.Wrongs.Count == 0 && train.Values.All( x => frozen.Values[x.Key] == x.Value ), $"{train.Bytes} -> {frozen.Bytes} bytes" );
+		TestLastBatch( check, false );
 		if ( gpu )
 		{
+			TestLastBatch( check, true );
 			TestPipelines( check );
 			TestMasks( check );
 			TestReference( check );
 			TestAvailability( check );
 			TestRivalGroup( check );
 			TestProtectedPolicy( check );
+			TestProtectedSlopes( check );
 			TestRollouts( check );
 		}
 	}
@@ -306,6 +309,36 @@ static class StudyChecks
 		check( "parallel rivals reproduce serial actions and memory", ok, "12 decisions with resets, stateful and stateless opponents" );
 	}
 
+	static void TestLastBatch( Action<string, bool, string> check, bool graphics )
+	{
+		int count = 0;
+		bool finite = true;
+		foreach ( var plan in new[] { Plan.Usual( [Dials.Seen, 16, 5] ), Temporal.Feedback( Dials.Seen, 16, 12, 8, 5 ) } )
+		{
+			var ppo = new Ppo( new Kind { Sees = [Dials.Seen], Decides = [3, 2], Plan = plan }, 457 ) { Stretch = 32 };
+			ppo.Peek = values =>
+			{
+				finite &= values.All( a => a.All( float.IsFinite ) );
+				count++;
+			};
+			var samples = Enumerable.Range( 0, 5 ).Select( i =>
+			{
+				var x = new Fragment( ppo.Kind );
+				x.See( Enumerable.Repeat( i*.1f, Dials.Seen ).ToArray() );
+				x.Rewards[0] = i - 2;
+				x.LogChances[0] = -1.79f;
+				x.Ended[0] = 1;
+				x.Steps = 1;
+				return x;
+			} ).ToArray();
+			// Five pieces, batches of two, two epochs. The last update has one piece.
+			ppo.Study( samples, new PpoSettings { Graphics=graphics, BatchSize=2*ppo.Along, Workers=1, Epochs=2 }, 0 );
+			ppo.Dismiss();
+		}
+		check( "the last incomplete batch is learned on " + (graphics ? "the card" : "the processor"),
+			finite && count == 12, $"{count} updates for a stateless and a recurrent policy" );
+	}
+
 	static void TestProtectedPolicy( Action<string, bool, string> check )
 	{
 		const int n = Dials.Many, steps = 8;
@@ -338,6 +371,47 @@ static class StudyChecks
 		check( "training preserves frozen weights and moments exactly", early && duplicate && protectedChanges == 0 &&
 			differences == flags.Count( x => x ) && !critic.SequenceEqual( student.value.Parameters ),
 			$"{differences} active weights changed, {protectedChanges} frozen scalars changed" );
+	}
+
+	static void TestProtectedSlopes( Action<string,bool,string> check )
+	{
+		const int steps = 8, n = Dials.Many;
+		bool ok = true;
+		int comparisons = 0;
+		foreach ( int target in new[] { -1, 0, 2, 4, 5 } )
+		{
+			var kind = new Kind { Sees = [Dials.Seen], Decides = [3, 2], Plan = Plastic.Programmed( Dials.Seen, 16, 12, 8, 5 ) };
+			var plan = kind.Plan.Layers;
+			var flags = plan.SelectMany( ( l, index ) => Enumerable.Range( 0,(l.From+1)*l.To )
+				.Select( j => target == index || (target==5 && index==4 && j==l.From*l.To) ) ).ToArray();
+			(double Loss, float[][] Data, float[] Gradient) Run(bool skip)
+			{
+				var learner = new Ppo( kind, 24 ) { Stretch = steps };
+				using var gpu = learner.OnCard( n );
+				var game = new Dials( gpu.Card );
+				gpu.RestrictPolicy( flags,skip );
+				float[] slope = null;
+				for ( int pass=0; pass<3;pass++ )
+				{
+					if(pass==2) learner.Peek = x=>slope=x[0];
+					var (mean,sd,_)=gpu.Practise( game,steps,.9f );
+					gpu.Learn( gpu.RolloutPieces( n,steps ), new Aim(mean,sd,.01f,.001f) );
+				}
+				gpu.Finish();
+				var data=new[]{ learner.policy,learner.value }.SelectMany(net=>net.Pieces("").Take(3))
+					.Select(item=>((float[])item.Item2).ToArray()).ToArray();
+				return (data[0].Sum(x=>(double)x*x),data,slope);
+			}
+			var a=Run(false);var b=Run(true);
+			ok &= double.IsFinite(a.Loss) && a.Loss==b.Loss && a.Gradient.SequenceEqual(b.Gradient);
+			for(int i=0;i<a.Data.Length;i++)
+			{
+				ok &= a.Data[i].SequenceEqual(b.Data[i]);
+				comparisons+=a.Data[i].Length;
+			}
+		}
+		check( "skipping frozen parameter derivatives preserves the complete update and diagnostics",ok,
+			$"{comparisons} scalars in actor, value and both moments with five masks" );
 	}
 
 	static void TestAvailability( Action<string, bool, string> check )

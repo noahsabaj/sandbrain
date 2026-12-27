@@ -5,6 +5,10 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 
 ## Unreleased
 
+- Learn from the final partial minibatch in `Ppo.Study` on the CPU and GPU. A previously discarded tail now contributes an optimizer step.
+- Size fragment study GPU buffers for the requested batch with a safe tile of complete stretches. Dispose the worker crew on initialization failure.
+- During masked training skip parameter derivatives for wholly frozen layers. Retain propagation to earlier trainable layers, gradient diagnostics and the exact protected optimizer state.
+
 - Refresh the weights of a frozen sparring partner between rollouts while retaining buffers, memory and random draws.
 - Freeze selected actor parameters exactly in GPU practice, with no change to their Adam moments or contribution to clipping.
 - Group independent frozen opponents on the GPU. Sharing synchronization leaves each network's state, random draws and output rows separate.
