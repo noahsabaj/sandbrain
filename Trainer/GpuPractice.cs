@@ -389,6 +389,13 @@ sealed class GpuRival
 	/// <summary>Observe and advance the recurrent state without sampling an action.</summary>
 	internal ulong Think( Gpu.List list, ulong sees, ulong afresh, int first, int apart )
 	{
+		Read( list, sees, afresh, first, apart );
+		network.Forward( list, players, 1 );
+		return network.Row( network.Out );
+	}
+
+	void Read( Gpu.List list, ulong sees, ulong afresh, int first, int apart )
+	{
 		list.Run( gpu.Program( (this, "see", first, apart), 6, Tile, k =>
 		{
 			var (p, at) = (k.Group( 0 ), k.Group( 0 ) + (double)first);
@@ -404,8 +411,6 @@ sealed class GpuRival
 			} );
 			k.If( k.Index.Is( 0 ), () => k.Store( k.Given( 3 ), p, 1 - k.Load( "f32", k.Given( 1 ), at ) ) );
 		} ), (players, 1, 1), sees, afresh, network.Row( network.Seen ), network.Goes.Address, network.Remembered.Address, 0 );
-		network.Forward( list, players, 1 );
-		return network.Row( network.Out );
 	}
 
 	/// <summary>Look, think and choose, for everybody it plays for.</summary>
@@ -414,6 +419,11 @@ sealed class GpuRival
 	public void Play( Gpu.List list, ulong sees, ulong afresh, ulong chosen, int first, int apart )
 	{
 		Think( list, sees, afresh, first, apart );
+		Choose( list, chosen, first, apart );
+	}
+
+	void Choose( Gpu.List list, ulong chosen, int first, int apart )
+	{
 		list.Run( gpu.Program( (this, "choose", DrawGroup, first, apart), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
 			{
 				var start = 0;
@@ -427,5 +437,40 @@ sealed class GpuRival
 					start += size;
 				}
 			} ) ), (Gpu.Up( players ) / Tile, 1, 1), network.Row( network.Out ), chosen, ++thoughts );
+	}
+
+	/// <summary>Independent frozen policies acting on disjoint rows of the same world.
+	/// Share only the barriers. Each network keeps its own buffers, memory and random stream.
+	/// State and reset buffer addresses must remain valid for the lifetime of the group.</summary>
+	internal sealed class Group
+	{
+		readonly (GpuRival Rival, int First, ulong Afresh)[] members;
+		readonly int apart;
+		public Group( int stride, params (GpuRival Rival, int First, ulong Afresh)[] players )
+		{
+			if ( stride < 1 || players is not { Length: > 0 } || players.Any( p => p.Rival == null || p.Afresh == 0 ) )
+				throw new ArgumentException( "Supply a nonempty set of policies and reset buffers." );
+			apart = stride;
+			members = players.OrderBy( p => p.First ).ToArray();
+			var end = 0;
+			if ( members.Select( p => p.Rival ).Distinct().Count() != members.Length )
+				throw new ArgumentException( "A policy cannot share its own state with another member." );
+			foreach ( var (rival, first, _) in members )
+			{
+				if ( rival.gpu != members[0].Rival.gpu || first < end || first > apart - rival.players )
+					throw new ArgumentException( "Use disjoint ranges on one device within the world stride." );
+				end = first + rival.players;
+			}
+		}
+
+		/// <summary>The caller waits for the input and for the output just as with Play.</summary>
+		public void Play( Gpu.List list, ulong sees, ulong chosen )
+		{
+			foreach ( var (r, start, reset) in members ) r.Read( list, sees, reset, start, apart );
+			list.Wait();
+			foreach ( var m in members ) m.Rival.network.One( list, m.Rival.players );
+			list.Wait();
+			foreach ( var (r, start, _) in members ) r.Choose( list, chosen, start, apart );
+		}
 	}
 }

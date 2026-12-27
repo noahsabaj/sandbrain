@@ -5,6 +5,7 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 
 ## Unreleased
 
+- Group independent frozen opponents on the GPU. Sharing synchronization leaves each network's state, random draws and output rows separate.
 - Allow previous memory to modulate gate and candidate inputs in `Plastic.Programmed`. Grow an existing feedback checkpoint into this topology while preserving its controls and optimizer state.
 
 - Add recurrent feedback, two coupled memories with independent or shared write gates, external pulses and conditioning vectors. The new constructors use the existing plan format.

@@ -358,11 +358,16 @@ sealed class GpuNetwork
 	{
 		// If there's only one moment there's nobody to wait for, so it all goes at once
 		if ( moments == 1 )
-			Through( list.Wait(), together ??= plan.Parts.SelectMany( p => p ).ToArray(), stretches, 1, false, false );
+			One( list.Wait(), stretches );
 		else for ( int i = 0; i < plan.Parts.Length; i++ )
 			Through( list.Wait(), plan.Parts[i], stretches, moments, i == 1, false );
 		list.Wait();
 	}
+
+	/// <summary>Forward a single moment. The caller owns both surrounding barriers.
+	/// Independent networks can place their dispatches between the same two barriers.</summary>
+	internal void One( Gpu.List list, int stretches ) =>
+		Through( list, together ??= plan.Parts.SelectMany( p => p ).ToArray(), stretches, 1, false, false );
 
 	/// <summary>
 	/// And back again, from how wrong what it decided was, adding up how all the weights should have been different. It comes in stages, that have to wait

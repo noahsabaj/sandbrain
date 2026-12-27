@@ -146,6 +146,7 @@ static class StudyChecks
 			TestMasks( check );
 			TestReference( check );
 			TestAvailability( check );
+			TestRivalGroup( check );
 			TestRollouts( check );
 		}
 	}
@@ -243,6 +244,51 @@ static class StudyChecks
 		check( "a workgroup size or constant cannot alias a different program",
 			values.Take( 32 ).All( x => x == 3f ) && values.Skip( 32 ).Take( 32 ).All( x => x == 5f ), $"{values[0]}, {values[31]}, {values[32]}, {values[63]}" );
 		gpu.Dispose(); // The closing using statement must be safe as well.
+	}
+
+	static void TestRivalGroup( Action<string, bool, string> check )
+	{
+		using var gpu = Gpu.Find();
+		const int n = Gpu.Tile, apart = n * 5;
+		var seen = gpu.Card( apart * 9L * 4 );
+		var a = gpu.Card( apart * 4L );
+		var b = gpu.Card( apart * 4L );
+		var serial = gpu.Card( apart * 8L );
+		var shared = gpu.Card( apart * 8L );
+		var rng = new Random( 3311 );
+		var sentinel = Enumerable.Repeat( -1f, apart * 2 ).ToArray();
+		gpu.Send<float>( sentinel, serial ); gpu.Send<float>( sentinel, shared );
+		var actors = new[]
+		{
+			new NeuralNet( [9, 32, 16, 5], 1, 8 ), new NeuralNet( [9, 16, 5], 2 ),
+			new NeuralNet( Plastic.Programmed( 9, 16, 32, 8, 5, 0f, true ), rng )
+		}.Select( a => a.Taught( [9], [3, 2], "r" ) ).ToArray();
+		GpuRival[] Rivals() => actors.Select( (x, i) => new GpuRival( gpu, x, i == 1 ? 2 * n : n ) ).ToArray();
+		var left = Rivals(); var right = Rivals();
+		// Noncontiguous, out of order, with one unused lane range and two reset signals.
+		var group = new GpuRival.Group( apart, (right[2],4*n,a.Address), (right[0],0,a.Address), (right[1],2*n,b.Address) );
+		int caught = 0;
+		foreach ( var (last, at) in new[] { (right[0],n), (right[2],n-1), (right[2],4*n+1), (right[1],-1) } )
+			try { _ = new GpuRival.Group( apart, (right[0],0,a.Address), (last,at,b.Address) ); }
+			catch ( ArgumentException ) { caught++; }
+		check( "grouped rivals reject overlapping state or output ranges", caught == 4, $"{caught} invalid arrangements rejected" );
+		bool ok = true;
+		for ( int t = 0; t < 12; t++ )
+		{
+			gpu.Send<float>( Enumerable.Range( 0, apart * 9 ).Select( _ => rng.NextSingle() * 2 - 1 ).ToArray(), seen );
+			float[] Stops( int stride ) => Enumerable.Range( 0, apart ).Select( i => t == 0 || (t+i)%stride == 0 ? 1f : 0f ).ToArray();
+			gpu.Send<float>( Stops( 3 ), a ); gpu.Send<float>( Stops( 7 ), b );
+			left[1].DrawGroup = right[1].DrawGroup = t < 6 ? 1 : 2;
+			var list = gpu.New();
+			for ( int i = 0; i < 3; i++ ) left[i].Play( list, seen.Address, i == 1 ? b.Address : a.Address, serial.Address, i*2*n, apart );
+			group.Play( list, seen.Address, shared.Address );
+			list.Start();
+			var moves = gpu.Fetch<float>( shared );
+			ok &= moves.SequenceEqual( gpu.Fetch<float>( serial ) ) && moves.Skip( n ).Take( n ).All( x => x == -1f );
+			foreach ( int i in new[] { 0, 2 } )
+				ok &= gpu.Fetch<float>( right[i].Carry.State ).SequenceEqual( gpu.Fetch<float>( left[i].Carry.State ) );
+		}
+		check( "parallel rivals reproduce serial actions and memory", ok, "12 decisions with resets, stateful and stateless opponents" );
 	}
 
 	static void TestAvailability( Action<string, bool, string> check )
