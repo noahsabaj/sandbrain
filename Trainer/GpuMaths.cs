@@ -184,6 +184,10 @@ sealed partial class GpuMaths : Maths
 	/// function remains trainable. True marks the weights the optimizer may change.</summary>
 	internal void RestrictPolicy( bool[] open, bool skipProtected = true ) => policy.Restrict( open, skipProtected );
 
+	// For experiments compiled with the trainer. The caller must only add
+	// gradients on valid rows of this mini-batch. No call is emitted by default.
+	partial void AuxiliaryLoss( Gpu.List list, ulong pieces, int stretches, int rows );
+
 	/// <param name="onlyJudge">Only learn how good things are, and go on playing the same.</param>
 	public void Learn( ReadOnlySpan<Piece> batch, Aim aim, bool onlyJudge )
 	{
@@ -228,6 +232,7 @@ sealed partial class GpuMaths : Maths
 				list.Run( gpu.Program( ("correct", this, importance != null), 15, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
 					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some, expected.Address );
 
+				AuxiliaryLoss( list, pieces, some, rows );
 				// Both of them go back at the same time, a stage at a time
 				var (one, two) = (policy.Backward( list, some, along, ppo.Peek != null ).GetEnumerator(), value.Backward( list, rows, 1 ).GetEnumerator());
 				while ( true )

@@ -445,9 +445,12 @@ sealed class GpuRival
 		Choose( list, chosen, first, apart );
 	}
 
-	void Choose( Gpu.List list, ulong chosen, int first, int apart )
+	/// <summary>Sample the current output after Think. When evaluating multiple roles with
+	/// common random numbers, use disjoint stream ranges for the two sides.</summary>
+	internal void Choose( Gpu.List list, ulong chosen, int first, int apart, int stream = 1 << 23 )
 	{
-		list.Run( gpu.Program( (this, "choose", DrawGroup, first, apart), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
+		if ( stream < 0 || DrawGroup < 1 ) throw new ArgumentOutOfRangeException();
+		list.Run( gpu.Program( (this, "choose", DrawGroup, first, apart, stream), 3, Tile, k => GpuMaths.Everybody( k, players, ( p, _ ) =>
 			{
 				var start = 0;
 				foreach ( var (g, size) in groups.Index() )
@@ -455,7 +458,7 @@ sealed class GpuRival
 					// What it guesses is no use to anybody here
 					if ( g >= does ) continue;
 					var scores = Enumerable.Range( start, size ).Select( o => k.Load( "f16", k.Given( 0 ), p * stride + o ).As( "f32" ) ).ToArray();
-					var which = GpuMaths.Pick( k, scores, GpuMaths.Chance( k, k.Given( 2 ).As( "u32" ) * groups.Length + g, p / DrawGroup + (double)(1 << 23) ) ).Which;
+					var which = GpuMaths.Pick( k, scores, GpuMaths.Chance( k, k.Given( 2 ).As( "u32" ) * groups.Length + g, p / DrawGroup + (double)stream ) ).Which;
 					k.Store( k.Given( 1 ), p + ((double)g * apart + first), which.As( "f32" ) );
 					start += size;
 				}

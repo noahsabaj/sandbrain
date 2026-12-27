@@ -307,6 +307,24 @@ static class StudyChecks
 				ok &= gpu.Fetch<float>( right[i].Carry.State ).SequenceEqual( gpu.Fetch<float>( left[i].Carry.State ) );
 		}
 		check( "parallel rivals reproduce serial actions and memory", ok, "12 decisions with resets, stateful and stateless opponents" );
+		// Fixed, uniform logits make the test independent of floating-point dot products.
+		var uniform = new NeuralNet( actors[0].Plan, new float[actors[0].GetParameters().Length] ).Taught( [9], [3, 2], "r" );
+		var twins = new GpuRival( gpu, uniform, n ) { DrawGroup = 2 };
+		var repeat = new GpuRival( gpu, uniform, n ) { DrawGroup = 2 };
+		var different = new GpuRival( gpu, uniform, n ) { DrawGroup = 2 };
+		var record = gpu.New();
+		twins.Think( record, seen.Address, a.Address, 0, apart );
+		twins.Choose( record.Wait(), serial.Address, 0, apart, 0 );
+		repeat.Think( record, seen.Address, a.Address, 0, apart );
+		repeat.Choose( record.Wait(), serial.Address, n, apart, 0 );
+		different.Play( record, seen.Address, a.Address, serial.Address, 2*n, apart );
+		record.Start();
+		var choices = gpu.Fetch<float>( serial );
+		var all = Enumerable.Range( 0, 2*n ).Select( i => i/n*apart + i%n ).ToArray();
+		int acrossRoles = all.Count( i => choices[i] != choices[i+2*n] );
+		check( "paired choices share draws and the opposite side has an independent stream",
+			all.All( i => choices[i] == choices[i^1] && choices[i] == choices[i+n] ) && acrossRoles > n/4,
+			$"{acrossRoles} of {all.Length} groups differed across roles" );
 	}
 
 	static void TestLastBatch( Action<string, bool, string> check, bool graphics )
