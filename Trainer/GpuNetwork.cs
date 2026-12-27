@@ -434,6 +434,21 @@ sealed class GpuNetwork
 
 	const int Groups = 64, Each = 256;
 
+	Gpu.Memory trainable;
+
+	/// <summary>Use checkpoint order. Protected parameters and both their moments stay
+	/// unchanged, and their gradients do not contribute to global norm clipping.
+	/// Bind once for the lifetime of this optimizer. Reapply after loading a checkpoint.</summary>
+	internal void Restrict( bool[] open )
+	{
+		if ( inference || trainable.Bytes != 0 ) throw new InvalidOperationException( "Restrict a trainable network only once." );
+		if ( open == null || open.Length != net.Parameters.Length ) throw new ArgumentException( "Supply one flag per parameter." );
+		var flags = new float[total];
+		Arrange( Array.ConvertAll( open, x => x ? 1f : 0f ), flags, false );
+		trainable = gpu.Card( total );
+		gpu.Send<byte>( Array.ConvertAll( flags, x => (byte)x ), trainable );
+	}
+
 	/// <summary>One step of Adam, with the gradient limited to a length, just as <see cref="Network.StepSlice"/> does it. If the numbers got too big for 16 bits, nothing changes.</summary>
 	/// <param name="share">What to multiply the gradient by first.</param>
 	public void Step( Gpu.List list, float share, float rate )
@@ -441,7 +456,8 @@ sealed class GpuNetwork
 		var steps = ++((int[])Theirs[3].All)[0];
 
 		// Everybody adds up some of it, and then the first in each group adds that up
-		list.Run( gpu.Program( (this, "measure"), 3, Each, k =>
+		bool masked = trainable.Bytes > 0;
+		list.Run( gpu.Program( (this, "measure", masked), 4, Each, k =>
 		{
 			var (g, sums, me, zero) = (k.Given( 0 ), k.Given( 1 ), k.Group( 0 ) * Each + k.Index, k.Const( "f32", 0 )); var sum = k.Let( zero );
 			k.Each( total, Groups * Each, n => k.If( n + me < total, () =>
@@ -450,6 +466,7 @@ sealed class GpuNetwork
 
 				// Tensor cores leave the biases' slopes in all 16 of the rows that there's room for. Only the first of them count
 				foreach ( var s in shapes ) slope = (n + me < s.At + (s.Wide + 1) * s.Tall).Or( slope, (n + me < s.At + (s.Wide + 16) * s.Tall).Or( zero, slope ) );
+				if ( masked ) slope = k.Load( "u8", k.Given( 3 ), n + me ).As( "u32" ).Is( 0 ).Or( zero, slope );
 				k.Store( g, n + me, slope );
 				sum.Now += slope * slope;
 			} ) );
@@ -460,14 +477,16 @@ sealed class GpuNetwork
 				k.Each( Each - 1, 1, n => sum.Now += k.Load( "f32", sums, me + n + 1 ) );
 				k.Store( sums, me, sum.Now );
 			} );
-		} ), (Groups, 1, 1), slopes.Address, lengths.Address, Gpu.Number( share ) ).Wait();
-		list.Run( gpu.Program( (this, "adam"), 8, Each, k =>
+		} ), (Groups, 1, 1), slopes.Address, lengths.Address, Gpu.Number( share ), trainable.Address ).Wait();
+		list.Run( gpu.Program( (this, "adam", masked), 9, Each, k =>
 		{
 			var (i, zero) = (k.Group( 0 ) * Each + k.Index, k.Const( "f32", 0 ));
 			var squared = k.Let( zero );
 			k.Each( Groups, 1, n => squared.Now += k.Load( "f32", k.Given( 5 ), n * Each ) );
 			V Get( int n ) => k.Load( "f32", k.Given( n ), i );
-			k.If( squared.Now < 1e30, () =>
+			var update = squared.Now < 1e30;
+			if ( masked ) update &= k.Load( "u8", k.Given( 8 ), i ).As( "u32" ) > 0;
+			k.If( update, () =>
 			{
 				var g = Get( 3 ) * (0.5 / (squared.Now.Root + 1e-8)).Min( k.Const( "f32", 1 ) );
 				var (m, s) = (Get( 1 ) * 0.9 + g * 0.1, Get( 2 ) * 0.999 + g * g * 0.001);
@@ -476,7 +495,7 @@ sealed class GpuNetwork
 				k.Store( k.Given( 4 ), i, now.As( t ) );
 			} );
 			for ( var p = 0; p < Parts; p++ ) k.Store( k.Given( 3 ), i + (double)p * total, zero );
-		} ), (total / Each, 1, 1), weights.Address, mean.Address, square.Address, slopes.Address, rounded.Address, lengths.Address, Gpu.Number( rate / (1f - MathF.Pow( 0.9f, steps )) ), Gpu.Number( 1f / (1f - MathF.Pow( 0.999f, steps )) ) ).Wait();
+		} ), (total / Each, 1, 1), weights.Address, mean.Address, square.Address, slopes.Address, rounded.Address, lengths.Address, Gpu.Number( rate / (1f - MathF.Pow( 0.9f, steps )) ), Gpu.Number( 1f / (1f - MathF.Pow( 0.999f, steps )) ), trainable.Address ).Wait();
 	}
 
 	/// <summary>Take everything from the network it was made from, or give it back.</summary>

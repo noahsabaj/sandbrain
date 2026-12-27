@@ -180,6 +180,10 @@ sealed partial class GpuMaths : Maths
 
 	public override void Learn( ReadOnlySpan<Piece> batch, Aim aim ) => Learn( batch, aim, false );
 
+	/// <summary>Protect a subset of the policy during card-side practice. The value
+	/// function remains trainable. True marks the weights the optimizer may change.</summary>
+	internal void RestrictPolicy( bool[] open ) => policy.Restrict( open );
+
 	/// <param name="onlyJudge">Only learn how good things are, and go on playing the same.</param>
 	public void Learn( ReadOnlySpan<Piece> batch, Aim aim, bool onlyJudge )
 	{

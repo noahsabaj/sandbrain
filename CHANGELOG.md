@@ -5,6 +5,7 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 
 ## Unreleased
 
+- Freeze selected actor parameters exactly in GPU practice, with no change to their Adam moments or contribution to clipping.
 - Group independent frozen opponents on the GPU. Sharing synchronization leaves each network's state, random draws and output rows separate.
 - Allow previous memory to modulate gate and candidate inputs in `Plastic.Programmed`. Grow an existing feedback checkpoint into this topology while preserving its controls and optimizer state.
 

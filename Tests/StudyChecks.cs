@@ -147,6 +147,7 @@ static class StudyChecks
 			TestReference( check );
 			TestAvailability( check );
 			TestRivalGroup( check );
+			TestProtectedPolicy( check );
 			TestRollouts( check );
 		}
 	}
@@ -289,6 +290,40 @@ static class StudyChecks
 				ok &= gpu.Fetch<float>( right[i].Carry.State ).SequenceEqual( gpu.Fetch<float>( left[i].Carry.State ) );
 		}
 		check( "parallel rivals reproduce serial actions and memory", ok, "12 decisions with resets, stateful and stateless opponents" );
+	}
+
+	static void TestProtectedPolicy( Action<string, bool, string> check )
+	{
+		const int n = Dials.Many, steps = 8;
+		var student = NewStudent( steps );
+		float[][] Parts() => student.policy.Pieces( "" ).Take( 3 ).Select( x => ((float[])x.Item2).ToArray() ).ToArray();
+		var flags = Enumerable.Range( 0, student.policy.Parameters.Length ).Select( i => (i%5) == 0 ).ToArray();
+		// Nonzero moments must not move a frozen weight. A zero gradient alone cannot ensure this.
+		foreach ( var item in student.policy.Pieces( "" ).Skip( 1 ).Take( 2 ) ) Array.Fill( (float[])item.Item2, .0125f );
+		var before = Parts();
+		var critic = student.value.Parameters.ToArray();
+		using var device = student.OnCard( n );
+		bool early = false, duplicate = false;
+		try { device.RestrictPolicy( flags[1..] ); } catch ( ArgumentException ) { early = true; }
+		device.RestrictPolicy( flags );
+		try { device.RestrictPolicy( flags ); } catch ( InvalidOperationException ) { duplicate = true; }
+		var game = new Dials( device.Card );
+		for ( int i = 0; i < 4; i++ )
+		{
+			var (mean, sd, _) = device.Practise( game, steps, .9f );
+			device.Learn( device.RolloutPieces( n, steps ), new Aim( mean, sd, .01f, .001f ) );
+		}
+		device.Finish();
+		var after = Parts();
+		int differences = 0, protectedChanges = 0;
+		for ( int j = 0; j < flags.Length; j++ )
+		{
+			if ( flags[j] ) differences += before[0][j] != after[0][j] ? 1 : 0;
+			else for ( int k = 0; k < 3; k++ ) protectedChanges += before[k][j] != after[k][j] ? 1 : 0;
+		}
+		check( "training preserves frozen weights and moments exactly", early && duplicate && protectedChanges == 0 &&
+			differences == flags.Count( x => x ) && !critic.SequenceEqual( student.value.Parameters ),
+			$"{differences} active weights changed, {protectedChanges} frozen scalars changed" );
 	}
 
 	static void TestAvailability( Action<string, bool, string> check )
