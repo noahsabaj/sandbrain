@@ -58,3 +58,29 @@ The summary is channel-wise mean, standard deviation, total absolute change divi
 Collect training matches by choosing each controller with equal probability independently at each boundary. The signed outcome then estimates the difference in expected round points. Greedy behavior logs violate this sampling assumption. Feed whole matches, in order, to `StudyAdaptation<N>::Samples::ingest`. The optional last argument includes additional examples masking one controller's history. Split by opponent before training. The fit normalizes its two sample buffers in place using training statistics and picks the lowest validation loss. Keep the final test opponents separate.
 
 `Evidence::Feedback` keeps only results and counts. `Evidence::Perception` removes the explicit result, but a score or outcome might still be visible through a sensor. The test target `adaptation_test` exercises a hidden preference reversal, chronology, partial histories, channel masking, reset, serialization and damage detection. The separate Duel lab supplies the host and weights.
+
+## Conditioning one actor's actions on experience
+
+The direct alternative is a single actor with a changing final layer. `ConditionalHead<N,F,P>` produces P numbers from a match's sensor history. `Modulation<K,H>` takes K logit offsets and H log gains, one gain per categorical group. Apply the transform to a private score buffer between the actor's forward pass and its usual action sampler. Leave recurrent state and random streams intact.
+
+```cpp
+using Output = sb::Modulation<55,13>;
+using Policy = sb::ConditionalHead<159,8,Output::count>;
+auto policy = Policy::load("player.net");
+Policy::Memory past{};
+constexpr std::array<int,13> groups{9,11,7,2,2,2,2,6,2,2,2,5,3};
+// Prepare once at the start of a segment.
+auto readout = Output::affine(policy(past),groups);
+sb::Summarizer<159> inputs;
+// At each decision, before sampling commands
+inputs.observe(localSensors,stride);
+Output::apply(scores,readout);
+// On completion, use the signed outcome. The arm field is unused here.
+past.add(inputs.finish(0,outcome));
+```
+
+For fitting, split each training episode into two disjoint sets of segments. Feed their summaries to `learnFeatures`. It extracts directions with positive cross-covariance. The encoder is fit on training data only. During play, its input is the mean of summaries completed so far. An empty history uses only the population bias.
+
+Collect independent standard Gaussian perturbations and scale them for each score group. Keep them constant throughout each segment. The policy fitter in `response_fit.hpp` takes the **unscaled** noise vector, pre-segment memory and reward. Its ridge regression estimates how reward varies with the perturbations given the memory. The fitted interaction terms change the actor's logits at inference. The auxiliary prediction of reward has no role in the deployed model. Keep the exploration scales, regularization and learning rates with the training manifest. A positive response under noisy exploration does not guarantee better play at deployment.
+
+The tests exercise a synthetic context reversal, removal of a dominant alternating signal, malformed observations and checkpoints, chronology, neutral modulation, clipping and resets. For a real task, compare against a constant learned readout, freeze the history after one segment and swap matched histories between opponents. The base actor can have its own existing memory in every condition.
