@@ -363,6 +363,8 @@ sealed class GpuRival
 	const int Tile = Gpu.Tile;
 	readonly Gpu gpu;
 	readonly GpuNetwork network;
+	readonly NeuralNet shape;
+	readonly Network host;
 	readonly int[] groups;
 	readonly int inputs, remembers, players, does, stride;
 	internal int DrawGroup { get; set; } = 1;
@@ -383,7 +385,28 @@ sealed class GpuRival
 		does = actionGroups;
 		var play = does > 0 && net.Plan.made[^1] is { Op: Op.Layer } last && last.Number == net.Plan.made.Count - 1 ? Temporal.Actions( net, does ) : net;
 		stride = Gpu.Up( play.Decides.Total );
-		network = new( gpu, "f16", new Network( play ), Gpu.Up( players ), inference: true );
+		shape = play;
+		host = new Network( play );
+		network = new( gpu, "f16", host, Gpu.Up( players ), inference: true );
+	}
+
+	/// <summary>Swap policy parameters between completed rollouts. Keep the device
+	/// buffers, compiled programs, state and random streams. The caller supplies
+	/// checkpoints of the same lineage with identical inputs and leading controls.</summary>
+	internal void Refresh( NeuralNet other )
+	{
+		var active = other.Decides.Lengths.Length == does ? other : Temporal.Actions( other, does );
+		if ( active.Rules != shape.Rules || !active.Sees.SequenceEqual( shape.Sees ) ||
+			!active.Decides.SequenceEqual( shape.Decides ) || active.Plan.ToString() != shape.Plan.ToString() ||
+			!active.Middle.AsSpan().SequenceEqual( shape.Middle ) || !active.Spread.AsSpan().SequenceEqual( shape.Spread ) )
+			throw new ArgumentException( "Keep the same rival architecture, input scale, rules and controls." );
+		var parameters = active.GetParameters();
+		if ( parameters.Any( x => !float.IsFinite( x ) || MathF.Abs( x ) > 65504f ) )
+			throw new ArgumentException( "Weights must be finite in the rival precision." );
+		gpu.Wait();
+		parameters.CopyTo( host.Parameters, 0 );
+		host.Changed();
+		network.Set();
 	}
 
 	/// <summary>Observe and advance the recurrent state without sampling an action.</summary>

@@ -266,6 +266,9 @@ static class StudyChecks
 		}.Select( a => a.Taught( [9], [3, 2], "r" ) ).ToArray();
 		GpuRival[] Rivals() => actors.Select( (x, i) => new GpuRival( gpu, x, i == 1 ? 2 * n : n ) ).ToArray();
 		var left = Rivals(); var right = Rivals();
+		bool rejects = false;
+		try { right[0].Refresh( actors[2] ); } catch ( ArgumentException ) { rejects = true; }
+		check( "rival refresh rejects a different recurrent graph", rejects, "same inputs and decisions" );
 		// Noncontiguous, out of order, with one unused lane range and two reset signals.
 		var group = new GpuRival.Group( apart, (right[2],4*n,a.Address), (right[0],0,a.Address), (right[1],2*n,b.Address) );
 		int caught = 0;
@@ -276,6 +279,16 @@ static class StudyChecks
 		bool ok = true;
 		for ( int t = 0; t < 12; t++ )
 		{
+			if ( t == 5 )
+			{
+				var previous = gpu.Fetch<float>( right[2].Carry.State );
+				var parameters = actors[2].GetParameters();
+				Array.Clear( parameters );
+				parameters[^4]=parameters[^1]=60f;
+				var changed = new NeuralNet( actors[2].Plan, parameters ).Taught( actors[2].Sees, actors[2].Decides, "r" );
+				left[2].Refresh( changed ); right[2].Refresh( changed );
+				ok &= previous.SequenceEqual( gpu.Fetch<float>( right[2].Carry.State ) );
+			}
 			gpu.Send<float>( Enumerable.Range( 0, apart * 9 ).Select( _ => rng.NextSingle() * 2 - 1 ).ToArray(), seen );
 			float[] Stops( int stride ) => Enumerable.Range( 0, apart ).Select( i => t == 0 || (t+i)%stride == 0 ? 1f : 0f ).ToArray();
 			gpu.Send<float>( Stops( 3 ), a ); gpu.Send<float>( Stops( 7 ), b );
@@ -285,6 +298,7 @@ static class StudyChecks
 			group.Play( list, seen.Address, shared.Address );
 			list.Start();
 			var moves = gpu.Fetch<float>( shared );
+			if ( t >= 5 ) ok &= moves.Skip( 4*n ).Take( n ).All( x => x==1f ) && moves.Skip( apart+4*n ).Take( n ).All( x => x==1f );
 			ok &= moves.SequenceEqual( gpu.Fetch<float>( serial ) ) && moves.Skip( n ).Take( n ).All( x => x == -1f );
 			foreach ( int i in new[] { 0, 2 } )
 				ok &= gpu.Fetch<float>( right[i].Carry.State ).SequenceEqual( gpu.Fetch<float>( left[i].Carry.State ) );
