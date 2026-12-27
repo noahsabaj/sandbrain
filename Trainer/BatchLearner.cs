@@ -37,10 +37,14 @@ public sealed class BatchLearner
 	}
 
 	/// <summary>Supply derivatives of the sum of per-example losses. This averages once over rows, clips, then applies Adam.</summary>
-	public double Update( float rate, float clip = 1f )
+	public double Update( float rate, float clip = 1f ) => UpdatePrefix( Net.Parameters.Length, rate, clip );
+
+	// An initially fixed suffix can implement a loss projection such as identity on an unrolled state.
+	internal double UpdatePrefix( int trainable, float rate, float clip = 1f )
 	{
 		if ( rows == 0 || !(rate > 0f && float.IsFinite( rate ) && clip > 0f) ) throw new InvalidOperationException( "Call Predict and provide a positive learning rate and clip." );
 		Net.Backward( tape, rows );
+		Array.Clear( tape.Gradient, trainable, tape.Gradient.Length - trainable );
 		float scale = 1f / rows;
 		for ( int i = 0; i < tape.Gradient.Length; i++ ) tape.Gradient[i] *= scale;
 		double squared = 0;

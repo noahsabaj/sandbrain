@@ -370,6 +370,49 @@ For parameter editing on the GPU, call `GpuMaths.RestrictPolicy(open)` once befo
 
 An actor with two feedforward hidden layers can gain feedback through `GrowFeedback` with `freshValue: true`. The old critic consumes observations and the new one consumes hidden features. Warm the new critic before updating the actor. With `encoder:` set to a compatible feedforward network, expansion can reuse exactly its two hidden layers. The extra widths must match that encoder. Its output weights are ignored. The original action distribution stays intact and subsequent training can use the extra features.
 
+### Learning from possible futures
+
+`Discovery.Recurrent` makes a gated policy that can change its mind on every observation.
+It accepts the same dimensions as `Plastic.Programmed`. Neither the meaning of a memory
+channel nor an interval between decisions is specified. The game supplies the controls and
+chooses when they are physically available.
+
+Record full games as `ExperienceStream` objects. On each turn store the public input,
+the features entering the final layer (`Thinker.OnItsMind`) and the actual categorical
+choices in the network's own encoding. Record the outcome once per game. Split whole
+games and seeds before fitting. Keep a separate evaluation roster.
+
+```csharp
+var q = DiscoveryFit.LearnQuestions(actor, fit, held, seed);
+var predictions = Discovery.Predictive(actor, q.Answers);
+var w = DiscoveryFit.LearnDynamics(actor, fit, held, seed, depth: 3);
+var imagination = Discovery.Imagine(actor, w.Encoder, w.Changes, w.Outcome, w.Proposals, 3);
+```
+
+The first fit learns signals and continuation probabilities from future observations.
+For each example, estimates from other games must help predict the outcome. A second
+network learns to answer those questions from present features. Only that answer network
+runs during play. `MeanHorizon` is a summary of continuations under a constant-rate
+approximation. It does not measure how long a player pursues a tactic.
+
+The other fit compresses the current features, predicts the next latent change given
+a command and estimates the outcome. The command sequences are drawn from experience.
+At play time they are fixed alternatives. All rollouts start together on every decision.
+The output layer can use their changes and predicted values and remains free to issue
+any legal command. The rollout length determines how far to imagine, never how long to act.
+If a simulator can fork from the same position, `DiscoveryFit.Calibrate` fits the same
+transition through several steps and gives extra weight to differences between alternatives.
+It takes only encoded trajectories. Keep the actual game state inside your simulator.
+
+Both extensions initially have zero weight on the new inputs. Train the expanded decision
+layer before expecting any change. Keeping the original representation fixed during this
+stage preserves the predictors' input distribution. Changing it calls for refitting and
+fresh checks. Save the result as an ordinary network. The fitted question generator and
+the simulator that collected samples stay out of the game. Use `Discovery.Intervene`
+to test zero gain, pooled paths, rearranged alternatives or removed value estimates.
+Check both the decisions on identical observations and full match outcomes. A lower
+prediction error alone cannot establish that a player plans.
+
 ### Rare controls in GPU training
 
 When an environment marks some controls as available only occasionally, a custom GPU trainer can call `BalanceAvailability(maximum, uniform)` once on its `GpuMaths` instance after the first training rollout. It counts eligible rows per action group, excluding padding, bootstrap values and auxiliary predictions. It returns the measured fractions and the weights it will use. Leave it off for ordinary PPO.
