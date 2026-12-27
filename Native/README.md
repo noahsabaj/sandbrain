@@ -25,3 +25,7 @@ In the full lab, `native/pipeline encode 4` and `native/pipeline fit` repeat the
 ## Existing engine integration
 
 A Lookahead with no evaluator keeps its original decision rule. Explicit forecast recording is available through `Imagining.RecordForecasts()`. An attached evaluator or an offline call to `Examine` enables recording automatically. Compact GPU reports are restricted to frozen sampling. They share the initial observation and require the original recurrent context. Normal training still retains its full rollout layout.
+
+## Fitting on completed games
+
+`Readout` retrains only the last 128 coefficients from paired match outcomes. Pass each distinct command once, with the actor's first choice first. Keep all samples from one match under the same start key. Five grouped folds estimate the regularization strength and the 90th percentile of predicted improvements. The reported cross-validation error helped select the model. Use new game keys to evaluate it against both the parent and a control that rotates forecasts between commands.

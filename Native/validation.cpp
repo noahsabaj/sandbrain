@@ -1,5 +1,5 @@
 // Synthetic counterfactuals only. Exercise both inference and the training gradient.
-#include "value_net.hpp"
+#include "readout.hpp"
 #include <unistd.h>
 using namespace sb;
 
@@ -104,6 +104,29 @@ static void gradient(DecisionFit &model, const Encoded &row) {
         check(layers[2].w, model.out, offset, units);
 }
 
+static void terminalFit(Network model) {
+    Readout training;
+    for (int i = 0; i < 100; ++i) {
+        Readout::Position options(3);
+        // The offset within a position has no bearing on the optimal choice.
+        for (int j = 0; j < 3; ++j) {
+            auto &option = options[j];
+            option.x[0] = (i % 3 + 1) * (j - 1);
+            option.x[units] = (i % 4 - 2) * (j % 2);
+            option.outcome = i * .5 + .75 * option.x[0] - .25 * option.x[units];
+        }
+        training.add(i % 10, std::move(options));
+    }
+    auto original = model.layers[0].w;
+    auto r = training.refit(model);
+    require(training.keys.size() == 10 && training.held[0].count == 20, "start grouping changed");
+    require(original == model.layers[0].w && r.cvLoss < .0001 * r.nullLoss && r.margin > 0,
+            "paired return fit failed");
+    require(std::abs(model.layers.back().w[0] - .75) < .001 &&
+                std::abs(model.layers.back().w[units] + .25) < .001,
+            "incorrect terminal coefficients");
+}
+
 int main() try {
     Network net;
     net.layers = {{common, units}, {effect, units}, {2 * units, 1}};
@@ -124,7 +147,8 @@ int main() try {
     row.label[0][4] = 3.f; // exercise the linear portion of Huber
     symmetry(model, row);
     gradient(model, row);
-    std::cout << "Scalar scores, permutation, duplicates and six gradient checks passed.\n";
+    terminalFit(model.net);
+    std::cout << "Scores, permutation, duplicates, six gradients and grouped return fitting passed.\n";
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;
