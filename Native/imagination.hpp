@@ -15,6 +15,9 @@ template <class Model> struct Imagination {
     const Model &model;
     int depth = 3;
     float radius = 1.f;
+    // Use the same backed-up match value and proposal scale at every
+    // horizon when comparing search depths. Legacy depth one is greedy.
+    bool valueAtOne = false;
     // Only the simulation uses this continuation policy. The real
     // next action is replanned after the observation arrives.
     Action follow(const Belief &b) const {
@@ -29,7 +32,7 @@ template <class Model> struct Imagination {
     float imagine(const Belief &b, const Action &a, int remaining, const Boundary &game, int &nodes) const {
         ++nodes;
         float p = logistic(Model::logit(b.s.data(), a));
-        if (depth == 1)
+        if (depth == 1 && !valueAtOne)
             return p;
         auto conditional = [&](int sign) {
             auto end = game;
@@ -52,8 +55,86 @@ template <class Model> struct Imagination {
     // the model prefers it to both the proposal and every probe.
     template <class Boundary> Plan decide(const Belief &b, const Boundary &state) const {
         require(depth >= 1 && depth <= 6 && radius > 0 && std::isfinite(radius), "invalid planning budget");
+        return optimize(b, [&](const Action &a, int &nodes) { return imagine(b, a, depth, state, nodes); });
+    }
+
+    // In a two-score race, group nonterminal histories by score and latest
+    // result. Keep probability-weighted states, then recover the linear
+    // readout once per occupied group. Before any merge this is exact.
+    // This reduction bounds cost even when looking through the entire race.
+    // A boundary's future terminal rule must depend only on the two counts.
+    template <int Limit, class Race> Plan race(const Belief &b, const Race &state) const {
+        static_assert(Limit > 0);
+        require(depth >= 1 && depth <= Limit && radius > 0 && std::isfinite(radius), "bad race horizon");
+        // The first possible state merge is after the third outcome.
+        if (depth <= 3)
+            return decide(b, state);
+        return optimize(b, [&](const Action &first, int &nodes) {
+            struct Group {
+                double mass = 0;
+                typename Model::State h{};
+                Race score;
+            };
+            array<Group, 2 * (Limit + 1)> current{}, next{};
+            current[0].mass = 1;
+            current[0].h = b.h;
+            current[0].score = state;
+            double value = 0;
+            for (int step = 0; step < depth; ++step) {
+                for (int j = 0; j < 2 * (step + 2); j++)
+                    next[j].mass = 0;
+                for (int j = 0; j < 2 * (step + 1); j++) {
+                    auto &group = current[j];
+                    if (group.mass == 0)
+                        continue;
+                    Belief origin = b;
+                    if (step) {
+                        origin.h = group.h;
+                        model.net.out.run(origin.h.data(), origin.s.data(), 1);
+                    }
+                    auto act = step ? follow(origin) : first;
+                    ++nodes;
+                    double p = logistic(Model::logit(origin.s.data(), act));
+                    for (int win = 0; win <= 1; win++) {
+                        int sign = 2 * win - 1;
+                        double weight = group.mass * (win ? p : 1 - p);
+                        if (weight <= 0)
+                            continue;
+                        auto boundary = group.score;
+                        float payoff = 0;
+                        if (boundary.advance(sign, payoff)) {
+                            value += weight * payoff;
+                            continue;
+                        }
+                        auto evolved = origin;
+                        model.observe(evolved, act, Model::predict(origin.s.data(), act, float(sign)));
+                        if (step + 1 == depth) {
+                            value += weight * logistic(evolved.s[Model::terminal]);
+                            continue;
+                        }
+                        auto &child = next[2 * (j / 2 + win) + win];
+                        if (!child.mass) {
+                            child.score = boundary;
+                            child.h = evolved.h;
+                        } else {
+                            const float fraction = float(weight / (child.mass + weight));
+                            for (size_t k = 0; k < child.h.size(); k++)
+                                child.h[k] += fraction * (evolved.h[k] - child.h[k]);
+                        }
+                        child.mass += weight;
+                    }
+                }
+                if (step + 1 < depth)
+                    std::copy_n(next.begin(), 2 * (step + 2), current.begin());
+            }
+            return float(value);
+        });
+    }
+
+  private:
+    template <class Evaluate> Plan optimize(const Belief &b, Evaluate evaluatePlan) const {
         Plan best;
-        auto value = [&](const Action &a) { return imagine(b, a, depth, state, best.nodes); };
+        auto value = [&](const Action &a) { return evaluatePlan(a, best.nodes); };
         best.value = best.neutral = value({});
         auto evaluate = [&](const Action &a) {
             float v = value(a);
@@ -71,7 +152,8 @@ template <class Model> struct Imagination {
             const float plus = evaluate(probe);
             probe[k] = -radius;
             const float minus = evaluate(probe);
-            proposal[k] = radius * std::tanh((plus - minus) * (depth == 1 ? 24.f : 55.f) / radius);
+            proposal[k] =
+                radius * std::tanh((plus - minus) * (depth == 1 && !valueAtOne ? 24.f : 55.f) / radius);
         }
         evaluate(proposal);
         best.immediate = logistic(Model::logit(b.s.data(), best.choice));

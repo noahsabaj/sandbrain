@@ -77,13 +77,14 @@ Game example() {
 
 // Double-precision scalar reference. Compute every forecast before its own
 // event, using only the previous realized observation, choice and outcome.
-Model::Loss oracle(const Net &net, const Game &game, bool passive) {
+Model::Loss oracle(const Net &net, const Game &game, bool passive, span<const Model::Observation> rollin) {
     auto sigmoid = [](double x) { return 1 / (1 + std::exp(-x)); };
     auto bce = [](double x, double point) { return std::log1p(std::exp(x)) - point * x; };
     array<double, M> state{};
     Model::Loss losses{};
     constexpr int C = D + A + 1;
-    for (auto &e : game) {
+    for (size_t t = 0; t < game.size(); ++t) {
+        const auto &e = game[t];
         array<double, Model::terms> scores{};
         for (int i = 0; i < Model::terms; i++) {
             scores[i] = net.out.b[i];
@@ -116,9 +117,12 @@ Model::Loss oracle(const Net &net, const Game &game, bool passive) {
             double diff = residual[1] - residual[0];
             losses.contrast += .5 * objective.paired * diff * diff;
         }
+        if (t + 1 == game.size())
+            break;
         auto &actual = e.draws[R - 1][1];
         array<double, C + M> input{};
-        std::copy_n(actual.x.begin(), D, input.begin());
+        auto &inputFeatures = rollin.empty() ? actual.x : rollin[t];
+        std::copy_n(inputFeatures.begin(), D, input.begin());
         std::copy_n(e.options[1].begin(), A, input.begin() + D);
         input[C - 1] = actual.result;
         std::copy_n(state.begin(), M, input.begin() + C);
@@ -136,18 +140,18 @@ Model::Loss oracle(const Net &net, const Game &game, bool passive) {
     return losses;
 }
 
-void derivatives(Model model, const Game &game, bool passive) {
+void derivatives(Model model, const Game &game, bool passive, span<const Model::Observation> rollin = {}) {
     Net grad{};
     Model::Tape work;
-    auto loss = model.backward(game, 1, objective, grad, work, passive);
-    auto ref = oracle(model.net, game, passive);
+    auto loss = model.backward(game, 1, objective, grad, work, passive, rollin);
+    auto ref = oracle(model.net, game, passive, rollin);
     require(loss.events == T, "invalid event count");
     closeEnough(loss.prediction, ref.prediction, "predicted observation loss");
     closeEnough(loss.reward, ref.reward, "event reward loss");
     closeEnough(loss.contrast, ref.contrast, "paired preference loss");
     closeEnough(loss.finish, ref.finish, "terminal loss");
     const Net first = grad;
-    model.backward(game, 1, objective, grad, work, passive);
+    model.backward(game, 1, objective, grad, work, passive, rollin);
     double worst = 0;
     int n = 0;
     auto compare = [&](vector<float> &v, const vector<float> &g, const vector<float> &twice,
@@ -158,9 +162,9 @@ void derivatives(Model model, const Game &game, bool passive) {
             float old = v[i];
             constexpr float eps = 1.f / 4096;
             v[i] = old + eps;
-            double upper = oracle(model.net, game, passive).sum(), hi = v[i];
+            double upper = oracle(model.net, game, passive, rollin).sum(), hi = v[i];
             v[i] = old - eps;
-            double lower = oracle(model.net, game, passive).sum(), lo = v[i];
+            double lower = oracle(model.net, game, passive, rollin).sum(), lo = v[i];
             v[i] = old;
             double numerical = (upper - lower) / (hi - lo);
             closeEnough(g[i], numerical, id);
@@ -175,12 +179,53 @@ void derivatives(Model model, const Game &game, bool passive) {
     compare(model.net.cell.b, first.cell.b, grad.cell.b, "gate and candidate biases");
     compare(model.net.out.w, first.out.w, grad.out.w, "forecast readout");
     compare(model.net.out.b, first.out.b, grad.out.b, "forecast biases");
-    std::cout << (passive ? "passive" : "paired") << " derivatives " << n << ", maximum absolute error "
-              << worst << '\n';
+    std::cout << (rollin.empty() ? "" : "roll-in ") << (passive ? "passive" : "paired") << " derivatives "
+              << n << ", maximum absolute error " << worst << '\n';
 }
 
 bool equalNet(const Net &a, const Net &b) {
     return a.cell.w == b.cell.w && a.cell.b == b.cell.b && a.out.w == b.out.w && a.out.b == b.out.b;
+}
+void imagined(const Model &model, const Game &game) {
+    array<Model::Observation, T - 1> prefix;
+    auto belief = model.fresh();
+    for (int t = 0; t < T - 1; t++) {
+        auto &action = game[t].options.back();
+        auto next = Model::predict(belief.s.data(), action, game[t].actual().result);
+        prefix[t] = next.x;
+        model.observe(belief, action, next);
+    }
+    array<Model::Observation, T - 1> fromModel{};
+    require(model.rollIn(game, fromModel, [](size_t) { return true; }) == T - 1 && fromModel == prefix,
+            "rolled forecasts diverged");
+    require(model.rollIn(game, fromModel, [](size_t) { return false; }) == 0, "real input mask");
+    for (int i = 0; i < T - 1; ++i)
+        require(fromModel[i] == game[i].actual().x, "observed trajectory was altered");
+    // A frozen teacher's features replace inputs only. The derivative
+    // does not pass into the teacher. All targets remain real samples.
+    derivatives(model, game, false, prefix);
+    derivatives(model, game, true, prefix);
+    Net gradient{};
+    Model::Tape a, b;
+    auto loss = model.backward(game, 1, objective, gradient, a, false, prefix);
+    auto revised = game;
+    revised[1].draws[R - 1][1].x.fill(-1.f);
+    auto second = model.backward(revised, 1, objective, gradient, b, false, prefix);
+    require(a.x == b.x && a.record.logits == b.record.logits && loss.prediction != second.prediction,
+            "teacher inputs leaked real features or overwrote the targets");
+    prefix.back()[0] += .85f;
+    model.backward(game, 1, objective, gradient, b, false, prefix);
+    const auto &first = a.record.logits;
+    require(std::equal(first.begin(), first.end() - Model::terms, b.record.logits.begin()) &&
+                first != b.record.logits,
+            "last roll-in feature influenced earlier forecasts or was ignored");
+    auto old = gradient;
+    for (auto count : {T - 2, T}) {
+        vector<Model::Observation> invalid(count);
+        rejects([&] { model.backward(game, 1, objective, gradient, b, false, invalid); },
+                "wrong teacher span");
+    }
+    require(equalNet(old, gradient), "invalid prefix changed gradient");
 }
 void histories(const Model &model, const Game &game) {
     Model::Tape tmp;
@@ -290,6 +335,10 @@ void errors(Model model, const Game &game) {
     rejects([&] { model.backward(span(game).first(1), 1, objective, model.net, temp); },
             "aliased first forecast");
     rejects([&] { model.backward(game, 1, objective, model.net, temp); }, "aliased history");
+    array<Model::Observation, T - 1> invalid{};
+    invalid.front().front() = NAN;
+    rejects([&] { model.backward(game, 1, objective, gradient, temp, false, invalid); },
+            "nonfinite teacher input");
     require(equalNet(before, model.net) && equalNet(gradient, Net{}), "rejection corrupted weights");
     Model::Input row{};
     Net::Tape record;
@@ -311,6 +360,7 @@ int main() try {
     auto game = example();
     derivatives(model, game, false);
     derivatives(model, game, true);
+    imagined(model, game);
     histories(model, game);
     delayed();
     errors(model, game);

@@ -68,6 +68,26 @@ template <int D, int A, int M, int Repeats> struct Foresight {
         }
         return next;
     }
+    // Produce optional training inputs from a frozen copy of the predictor.
+    // The caller chooses the mask. The latest realized action and result
+    // are public at the next decision. No alternative label is read.
+    template <class Mask>
+    size_t rollIn(span<const Event> game, span<Observation> inputs, Mask replace) const {
+        require(!game.empty() && inputs.size() == game.size() - 1, "bad teacher history");
+        Belief state = fresh();
+        size_t synthesized = 0;
+        for (size_t t = 0; t < inputs.size(); ++t) {
+            const auto &option = game[t].options.back();
+            auto seen = game[t].actual();
+            if (replace(t)) {
+                seen = predict(state.s.data(), option, seen.result);
+                ++synthesized;
+            }
+            inputs[t] = seen.x;
+            observe(state, option, seen);
+        }
+        return synthesized;
+    }
     struct Loss {
         double prediction = 0, reward = 0, contrast = 0, finish = 0;
         int events = 0;
@@ -133,15 +153,22 @@ template <int D, int A, int M, int Repeats> struct Foresight {
         typename Net::Tape record;
     };
     Loss backward(span<const Event> game, float winner, Objective w, Net &grad, Tape &tmp,
-                  bool passive = false) const {
+                  bool passive = false, span<const Observation> rollin = {}) const {
         require(&grad != &net && !game.empty() && winner >= -1 && winner <= 1, "bad game");
         require(std::isfinite(w.sensory) && std::isfinite(w.paired) && std::isfinite(w.final) &&
                     w.sensory >= 0 && w.paired >= 0 && w.final >= 0,
                 "invalid forecast objective");
         size_t steps = game.size() - 1;
+        require(rollin.empty() || rollin.size() == steps, "wrong imagined prefix length");
+        for (const auto &x : rollin)
+            for (const auto v : x)
+                if (!std::isfinite(v))
+                    throw std::invalid_argument("nonfinite imagined state");
         tmp.x.resize(steps * context);
         for (size_t t = 0; t < steps; t++) {
             auto row = feedback(game[t].options.back(), game[t].actual());
+            if (!rollin.empty())
+                std::copy(rollin[t].begin(), rollin[t].end(), row.begin());
             std::copy(row.begin(), row.end(), tmp.x.begin() + t * context);
         }
         if (steps)
