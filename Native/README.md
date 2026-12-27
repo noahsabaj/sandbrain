@@ -84,3 +84,23 @@ For fitting, split each training episode into two disjoint sets of segments. Fee
 Collect independent standard Gaussian perturbations and scale them for each score group. Keep them constant throughout each segment. The policy fitter in `response_fit.hpp` takes the **unscaled** noise vector, pre-segment memory and reward. Its ridge regression estimates how reward varies with the perturbations given the memory. The fitted interaction terms change the actor's logits at inference. The auxiliary prediction of reward has no role in the deployed model. Keep the exploration scales, regularization and learning rates with the training manifest. A positive response under noisy exploration does not guarantee better play at deployment.
 
 The tests exercise a synthetic context reversal, removal of a dominant alternating signal, malformed observations and checkpoints, chronology, neutral modulation, clipping and resets. For a real task, compare against a constant learned readout, freeze the history after one segment and swap matched histories between opponents. The base actor can have its own existing memory in every condition.
+
+## Learning what to retain at every decision
+
+`gated.hpp` supplies `sb::Gated<I,H,O>`, a recurrent network with I input channels, H trainable memory cells and O scores. Each cell computes its own write gate and candidate from the current input and the entire previous state. At one extreme the gate keeps the old value. At the other it replaces the value with the candidate. The new state generates the action scores. There is no segment summary, switch between players or clock in the cell.
+
+```cpp
+using Net = sb::Gated<159,32,55>;
+Net net;
+net.init(5431);
+Net::State state{};
+std::array<float,55> delta{};
+// For each decision in the episode
+net.step(localSensors, state, delta.data());
+```
+
+Initialize the weights once. The gate biases begin with varied retention rates and are all trainable. Start each independent episode with a fresh state. During training pass one whole episode to `forward`. The input and derivative spans are row-major with one row per decision. `backward` accumulates the derivative of the scalar objective into a separate zero-initialized network, including gradients through all earlier writes. It consumes the tape's saved gate and candidate values. Run forward again before another backward pass. Projection of the entire sensor stream and parameter-gradient reductions use BLAS. The sequential loop uses only the smaller recurrent matrix.
+
+`policy_gradient.hpp` computes a clipped policy objective with one likelihood ratio per sampled joint command. Feed the unnormalized behavior scores, current scores, sampled categories and a signed advantage. The optional penalty is KL from behavior to current policy. Use `PolicyUpdate` to sum gradients from different episodes, normalize and apply Adam. The host owns sampling, rewards and checkpoints. It can add the network's scores to an existing policy and leave that policy frozen.
+
+With tests enabled, run the `recall` executable to train from sampled terminal rewards on a delayed binary cue. The marked cue and query are specific to this synthetic check. It compares full training to a frozen recurrent core, erased state, unchanged initialization and a swapped cue. The other tests check recurrent derivatives by finite differences, causal ordering, carry of a final reward through prior steps, joint-action clipping and KL gradients. Use matched full-game comparisons to test the benefit in any particular game.
