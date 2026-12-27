@@ -35,3 +35,26 @@ A Lookahead with no evaluator keeps its original decision rule. Explicit forecas
 `distinctAlternatives` takes an ordered set of commands, a function that maps each one to its effective controls in the current state, a sampler and a retry limit. Set the limit to zero to keep the first representative of each group. Remaining duplicates reuse that representative’s simulation. Positive limits sample replacement moves using a separate random stream. This can change strength substantially. Only discard a control if it cannot affect the entire first command window.
 
 The optional `Imagining.PrepareAlternatives` partial method is the integration point for a game or offline host. It runs after proposals are sampled and before rollout. Leave it unimplemented for existing behavior. The Duel experiment implements it only in the instrumented trial host. No game-specific rules enter the library.
+
+## Adapting to one opponent
+
+`adaptation.hpp` trains a selector over two existing controllers. A segment can be one round of a match. The host chooses the boundaries and supplies the two players. The network learns which one works better given its experience so far. Use a distinct record for every match. Share the fitted network across matches.
+
+```cpp
+using Net = sb::Adaptation<159>;
+auto policy = Net::load("policy.net");
+Net::History history{};
+// At the start of each round
+int arm = policy.estimate(history) > 0;
+sb::Summarizer<159> round;
+// For each sample from the controlled player's sensors
+round.observe(localSensors, stride);
+// At round end, pass -1 for a loss, 0 for a draw or +1 for a win
+history.add(round.finish(arm, result));
+```
+
+The summary is channel-wise mean, standard deviation, total absolute change divided by sample count, and maximum. The record keeps each controller's average summary, mean duration, mean outcome and count. A 48-unit tanh layer and a scalar readout predict the advantage of the second controller. A positive value selects it. The first choice uses a learned constant. An estimate is a ranking score and can exceed one.
+
+Collect training matches by choosing each controller with equal probability independently at each boundary. The signed outcome then estimates the difference in expected round points. Greedy behavior logs violate this sampling assumption. Feed whole matches, in order, to `StudyAdaptation<N>::Samples::ingest`. The optional last argument includes additional examples masking one controller's history. Split by opponent before training. The fit normalizes its two sample buffers in place using training statistics and picks the lowest validation loss. Keep the final test opponents separate.
+
+`Evidence::Feedback` keeps only results and counts. `Evidence::Perception` removes the explicit result, but a score or outcome might still be visible through a sensor. The test target `adaptation_test` exercises a hidden preference reversal, chronology, partial histories, channel masking, reset, serialization and damage detection. The separate Duel lab supplies the host and weights.
