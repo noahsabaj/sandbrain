@@ -145,6 +145,7 @@ static class StudyChecks
 			TestPipelines( check );
 			TestMasks( check );
 			TestReference( check );
+			TestAvailability( check );
 			TestRollouts( check );
 		}
 	}
@@ -242,6 +243,35 @@ static class StudyChecks
 		check( "a workgroup size or constant cannot alias a different program",
 			values.Take( 32 ).All( x => x == 3f ) && values.Skip( 32 ).Take( 32 ).All( x => x == 5f ), $"{values[0]}, {values[31]}, {values[32]}, {values[63]}" );
 		gpu.Dispose(); // The closing using statement must be safe as well.
+	}
+
+	static void TestAvailability( Action<string, bool, string> check )
+	{
+		const int steps = 8, n = Dials.Many;
+		var student = NewStudent( steps );
+		Array.Clear( student.policy.Parameters );
+		student.policy.Parameters[^2] = 20;
+		student.policy.Changed();
+		using var device = student.OnCard( n );
+		bool early = false, duplicate = false;
+		try { device.BalanceAvailability( 3, .1f ); } catch ( InvalidOperationException ) { early = true; }
+		var flags = device.Card.Card( n * 8L );
+		device.Card.Send<float>( Enumerable.Range( 0, 2 * n ).Select( i => i < n || i % 4 == 0 ? 1f : 0f ).ToArray(), flags );
+		var game = new Dials( device.Card ) { Enabled = flags.Address };
+		device.Practise( game, steps, .9f );
+		var data = device.BalanceAvailability( 3, .1f );
+		try { device.BalanceAvailability( 3, .1f ); } catch ( InvalidOperationException ) { duplicate = true; }
+		check( "group frequency ignores bootstrap rows and unavailable decisions", early && duplicate &&
+			data[0] == (1f, 1f) && data[1] == (.25f, 2f), $"first {data[0]}, second {data[1]}" );
+		float[] gradient = null;
+		student.Peek = values => gradient = values[0];
+		device.Learn( device.RolloutPieces( n, steps ), new Aim( 0, 1e10f, 0, .001f ) );
+		device.Finish();
+		var bias = gradient[^5..];
+		// 1/4 enabled, multiplier 2, regularizer .1 * .75 and a probability gap of .5.
+		check( "a saturated rare control can recover while common controls receive no pressure",
+			bias.Take( 3 ).All( x => Math.Abs( x ) < 1e-6 ) && Math.Abs( bias[3] - .01875f ) < .0002f
+			&& Math.Abs( bias[4] + .01875f ) < .0002f, string.Join( ",", bias ) );
 	}
 
 	static void TestReference( Action<string, bool, string> check )

@@ -364,6 +364,12 @@ It's a shell script, so on Windows run it from Git Bash or WSL.
 
 `Plastic.Gate` writes a conditional correction into an independent last layer. Supply a projection of its existing features or the concatenation of the scaled input and those features, an intercept and one change per output. The new projection is passed through a sigmoid and multiplied by that direction. The original actor is unchanged. Keep a separate training checkpoint and verify the packaged result against fresh games.
 
+### Rare controls in GPU training
+
+When an environment marks some controls as available only occasionally, a custom GPU trainer can call `BalanceAvailability(maximum, uniform)` once on its `GpuMaths` instance after the first training rollout. It counts eligible rows per action group, excluding padding, bootstrap values and auxiliary predictions. It returns the measured fractions and the weights it will use. Leave it off for ordinary PPO.
+
+For an eligible fraction `f` over `N` decisions, the actor gradient is multiplied by `min(maximum, 1/sqrt(max(f, 1/N)))`. The optional regularizer adds `uniform * (1-f) * KL(uniform || policy)` before scaling. This gives saturated but legal choices a gradient. Unavailable rows still get zero credit. The sampled probabilities, critic targets and exported player stay unchanged by the calibration itself. These factors change the training objective. They stay fixed for this instance and should be measured again when restarting. Use a representative rollout and compare against an unmodified run.
+
 ### Standalone CPU evaluation
 
 Programs built with the trainer use 256-bit fused multiply-add on supported x86 CPUs for one player at a time. The weights stay in their existing layout. The wider calculation keeps the four partial sums and the same addition order as the portable game code. It has no effect on the GPU trainer, four-player batches or the model file. Programs that include only the runtime use the portable calculation.

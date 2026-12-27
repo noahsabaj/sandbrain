@@ -221,7 +221,7 @@ sealed partial class GpuMaths : Maths
 				Fetch( list, pieces, some, along );
 				policy.Forward( list, some, along );
 				Judge( list, rows );
-				list.Run( gpu.Program( ("correct", this), 15, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
+				list.Run( gpu.Program( ("correct", this, importance != null), 15, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
 					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some, expected.Address );
 
 				// Both of them go back at the same time, a stage at a time
@@ -279,6 +279,7 @@ sealed partial class GpuMaths : Maths
 			{
 				var gradient = g >= ppo.Guess ? (p[o] - chosen[o].Or( one, zero )) * ppo.Caring
 					: p[o] * (k.Number( 12 ) * (logs[o] + entropies[g]) - push) + chosen[o].Or( push, zero );
+				gradient = AdjustAvailability( g, p[o], gradient );
 				gradient = WithReference( k, row, g, o, p[o], gradient );
 				k.Store( k.Given( 7 ), n * Gpu.Up( actions ) + o, valid[g].Or( gradient, zero ).As( t ) );
 			}
