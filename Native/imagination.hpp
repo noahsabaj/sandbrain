@@ -131,14 +131,18 @@ template <class Model> struct Imagination {
         });
     }
 
-  private:
+    // Reuse the exact same action probes with an external branch evaluator.
     template <class Evaluate> Plan optimize(const Belief &b, Evaluate evaluatePlan) const {
+        require(std::isfinite(radius) && radius > 0, "invalid search radius");
         Plan best;
-        auto value = [&](const Action &a) { return evaluatePlan(a, best.nodes); };
+        auto value = [&](const Action &a) {
+            float v = evaluatePlan(a, best.nodes);
+            require(std::isfinite(v) && v >= 0 && v <= 1, "invalid plan value");
+            return v;
+        };
         best.value = best.neutral = value({});
         auto evaluate = [&](const Action &a) {
             float v = value(a);
-            require(std::isfinite(v) && v >= 0 && v <= 1, "invalid forecast");
             if (v > best.value) {
                 best.choice = a;
                 best.value = v;
