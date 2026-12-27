@@ -458,7 +458,19 @@ For an eligible fraction `f` over `N` decisions, the actor gradient is multiplie
 
 Programs built with the trainer use 256-bit fused multiply-add on supported x86 CPUs for one player at a time. The weights stay in their existing layout. The wider calculation keeps the four partial sums and the same addition order as the portable game code. It has no effect on the GPU trainer, four-player batches or the model file. Programs that include only the runtime use the portable calculation.
 
+### Evaluating imagined moves
+
+An optional `FutureValue` scores the change predicted for each candidate action. Ordinary
+`Lookahead` players keep their decision rule and skip recording trajectories. The runtime
+shares the first simultaneous opponent draw across candidates, reuses an accepted proposal
+and skips inactive input columns in compatible networks.
+
+The [native fitting tools](Native/README.md) batch these computations on CPU. Their current
+archive adapter targets Duel. Training a scorer does not replace a deployed controller.
+
 ## Tests
+
+The [native pre-commit checker](Build/README.md) can be installed per clone.
 
     dotnet run -c Release --project Tests
 
