@@ -7,6 +7,11 @@ namespace Sandbrain;
 /// the number of environment commands the policy must execute.</summary>
 public sealed record Lookahead(InteractionModel World,NeuralNet Value,NeuralNet Continue,int Limit,int Paths,NeuralNet Rank=null)
 {
+    public FutureValue Evaluator { get; init; }
+    public Lookahead(InteractionModel world,NeuralNet value,NeuralNet continuation,int limit,int paths,
+        NeuralNet rank,FutureValue evaluator) : this(world,value,continuation,limit,paths,rank)
+        => Evaluator=evaluator;
+
     internal static float Fill(Span<float> x,ReadOnlySpan<float> state,int depth,int limit)
     {
         state.CopyTo(x);
@@ -19,6 +24,8 @@ public sealed record Lookahead(InteractionModel World,NeuralNet Value,NeuralNet 
     public void Validate(int[] groups)
     {
         World.Validate(groups);
+        if(Evaluator!=null && Rank!=null)throw new ArgumentException("Use a single ranking method.");
+        Evaluator?.Validate(World.Width,groups);
         if(Rank!=null && (Rank.Remembers!=0 || Rank.Middle!=null || Rank.Decides.Total!=1 ||
             Rank.Sees.Total!=3*World.Width+groups.Sum()+2))
             throw new ArgumentException("Expected a comparable branch score.");

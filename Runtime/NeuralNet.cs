@@ -44,6 +44,11 @@ public sealed class NeuralNet
 		public readonly Float4[] Weights = weights ?? new Float4[from * ((to + 15) / 16 * 4)], Biases = biases ?? new Float4[(to + 15) / 16 * 4];
 	}
 	internal readonly Layer[] Layers;
+	bool? simple;
+	// Validation is invariant across all the Thinkers a frozen opponent creates.
+	internal bool SingleHiddenLayer => simple ??= Layers.Length==2 && Middle==null &&
+		Layers[0].To%4==0 && Plan.ToString()==Sandbrain.Plan.Usual(
+			[Layers[0].From,Layers[0].To,Layers[1].To]).ToString();
 
 	/// <summary>A network that knows nothing yet, with random weights.</summary>
 	public NeuralNet( int[] sizes, int seed, int memory = 0, int notes = 0 ) : this( Plan.Usual( sizes, memory, notes ), new Random( seed ) ) { }

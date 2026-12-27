@@ -37,6 +37,26 @@ public static class Scores
 		return log;
 	}
 
+	// At temperature one only the sampled category is used by the simulator.
+	// Use the same reduction and subtraction order as ToChances and Choose.
+	internal static int Sample(ReadOnlySpan<float> scores,float uniform)
+	{
+		if(scores.Length==1)return 0;
+		if(scores.Length==2)
+		{
+			float best=MathF.Max(scores[0],scores[1]);
+			float a=MathF.Exp(scores[0]-best),b=MathF.Exp(scores[1]-best);
+			return uniform>a/(a+b)?1:0;
+		}
+		Span<float> numerators=stackalloc float[scores.Length];
+		float top=float.MinValue,total=0;
+		foreach(float v in scores)top=MathF.Max(top,v);
+		for(int j=0;j<scores.Length;j++)total+=numerators[j]=MathF.Exp(scores[j]-top);
+		int k=0;
+		while(k+1<scores.Length && (uniform-=numerators[k]/total)>0)k++;
+		return k;
+	}
+
 	internal static int Choose( ReadOnlySpan<float> scores, float temperature, float random, out float chance )
 	{
 		Span<float> chances = stackalloc float[scores.Length];

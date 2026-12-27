@@ -29,7 +29,9 @@ public sealed record InteractionModel(NeuralNet Encoder, NeuralNet Belief, Neura
 
 public sealed class Simulation
 {
-    readonly Thinker encoder,belief,changes,response,proposal;
+    readonly Thinker encoder;
+    readonly Predictor belief,changes,response,proposal;
+    readonly int[] indices;
     readonly int[] sizes;
     readonly int n,actions;
     public readonly float[] State;
@@ -38,6 +40,7 @@ public sealed class Simulation
     public Simulation(InteractionModel model,int[] groups)
     {
         model.Validate(groups);sizes=groups.ToArray();actions=sizes.Sum();n=model.Width;
+        indices=new int[groups.Length*2];
         State=new float[2*n];Ours=new byte[sizes.Length];Theirs=new byte[sizes.Length];
         encoder=new(model.Encoder);belief=new(model.Belief);changes=new(model.Dynamics);
         response=new(model.Response);proposal=new(model.Proposal);
@@ -87,10 +90,15 @@ public sealed class Simulation
     {
         if(ours.Length!=sizes.Length || theirs.Length!=sizes.Length)
             throw new ArgumentException("Expected a simultaneous move.");
-        State.CopyTo(changes.Input,0);
-        DescribeMove(changes.Input.AsSpan(2*n,actions),sizes,ours);
-        DescribeMove(changes.Input.AsSpan(2*n+actions),sizes,theirs);
-        var delta=changes.Think();
+        int col=2*n;
+        for(int j=0;j<sizes.Length;j++)
+        {
+            if(ours[j]>=sizes[j] || theirs[j]>=sizes[j])throw new ArgumentException("Invalid action choice.");
+            indices[j]=col+ours[j];
+            indices[sizes.Length+j]=col+actions+theirs[j];
+            col+=sizes[j];
+        }
+        var delta=changes.Step(State,indices);
         for(int j=0;j<State.Length;j++)State[j]=Math.Clamp(State[j]+delta[j],-1f,1f);
     }
     public void Advance(Random random,bool neutral=false)

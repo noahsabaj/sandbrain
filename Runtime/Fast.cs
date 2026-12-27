@@ -53,6 +53,23 @@ static partial class Fast
 	// Calls disappear when only the portable runtime is compiled, as in s&box.
 	static partial void TryWide( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum, ref bool handled );
 
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	static int DensePart(ReadOnlySpan<float> x, ReadOnlySpan<Float4> w,
+		ref Sixteen s0,ref Sixteen s1,ref Sixteen s2,ref Sixteen s3)
+	{
+		var i = 0;
+		for ( ; i + 4 <= x.Length; i += 4 )
+		{
+			var row = w.Slice( i * 4, 16 );
+			var v = x.Slice( i, 4 );
+			s0.Add( row.Slice( 0, 4 ), new( v[0] ) );
+			s1.Add( row.Slice( 4, 4 ), new( v[1] ) );
+			s2.Add( row.Slice( 8, 4 ), new( v[2] ) );
+			s3.Add( row.Slice( 12, 4 ), new( v[3] ) );
+		}
+		return i;
+	}
+
 	internal static void AddFour( ReadOnlySpan<float> x, ReadOnlySpan<Float4> weight, int first, int inputs, Span<Float4> sum )
 	{
 		for ( var b = 0; b < sum.Length; b += 4 )
@@ -60,16 +77,7 @@ static partial class Fast
 			// Each addition has to wait for the one before. With four sums on the go, there's always one that's ready
 			var w = weight.Slice( b * inputs + first * 4, x.Length * 4 );
 			Sixteen s0 = new( sum.Slice( b, 4 ) ), s1 = default, s2 = default, s3 = default;
-			var i = 0;
-			for ( ; i + 4 <= x.Length; i += 4 )
-			{
-				var row = w.Slice( i * 4, 16 );
-				var v = x.Slice( i, 4 );
-				s0.Add( row.Slice( 0, 4 ), new( v[0] ) );
-				s1.Add( row.Slice( 4, 4 ), new( v[1] ) );
-				s2.Add( row.Slice( 8, 4 ), new( v[2] ) );
-				s3.Add( row.Slice( 12, 4 ), new( v[3] ) );
-			}
+			int i = DensePart(x,w,ref s0,ref s1,ref s2,ref s3);
 			for ( ; i < x.Length; i++ ) s0.Add( w.Slice( i * 4, 4 ), new( x[i] ) );
 			s0.Add( s1 );
 			s2.Add( s3 );

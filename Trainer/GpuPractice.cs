@@ -75,6 +75,18 @@ sealed partial class GpuMaths
 	/// <summary>Optional per-row flag for independent actions during a paired intervention.</summary>
 	internal Func<ulong> IndependentDraws { get; set; }
 
+	// Optional per-lane inverse temperature for offline counterfactual samples.
+	// The same buffer used to mark independent draws supplies their scale.
+	internal bool ScaleForks { get; set; }
+	// A frozen fork export consumes just the initial observation. Policy inputs,
+	// memory transitions, random draws and the optimizer path stay unchanged.
+	bool originsOnly;
+	internal void KeepOrigins()
+	{
+		if(!sampling || all!=null)throw new InvalidOperationException("Set before frozen collection.");
+		originsOnly=true;
+	}
+
 	/// <summary>Optional extra actor credit per transition. Does not enter the critic, the next segment, or reported game rewards.</summary>
 	internal ulong PolicyBonus { get; set; }
 
@@ -89,7 +101,8 @@ sealed partial class GpuMaths
 		get => saveContexts;
 		set
 		{
-			if ( all is not null && value != saveContexts ) throw new InvalidOperationException( "Set the context layout before collection." );
+			if ( originsOnly && !value || all is not null && value != saveContexts )
+				throw new InvalidOperationException( "Set the context layout before collection." );
 			saveContexts = value;
 		}
 	}
@@ -137,6 +150,7 @@ sealed partial class GpuMaths
 
 	void Rollout( ICardWorld world, int steps )
 	{
+		if ( ScaleForks && !sampling ) throw new InvalidOperationException( "Fork temperature is restricted to frozen sampling." );
 		if ( DrawGroup < 1 || !double.IsFinite( Trace ) || Trace is < 0 or > 1 || !float.IsFinite( Continuation ) || Continuation is < 0 or > 1 )
 			throw new ArgumentOutOfRangeException( "Invalid group size, trace or continuation." );
 		var (players, each, stretches) = (world.Players, checked(steps + 1), steps / along);
@@ -150,7 +164,7 @@ sealed partial class GpuMaths
 		if ( all is null )
 		{
 			// It's all kept on the card, and everybody has one more row, for how things stand at the end
-			(seen, fresh, choices, logChances) = (gpu.Card( (long)rows * inputs * 4 ), gpu.Card( rows ), gpu.Card( (long)rows * groups.Length ), sampling ? default : gpu.Card( (long)rows * 4 ));
+			(seen, fresh, choices, logChances) = (gpu.Card( (long)(originsOnly ? players : rows) * inputs * 4 ), gpu.Card( rows ), gpu.Card( (long)rows * groups.Length ), sampling ? default : gpu.Card( (long)rows * 4 ));
 			(values, rewards, ended) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ));
 			remembered = gpu.Card( (long)players * (sampling && !SaveContexts ? 1 : 1 + stretches) * remembers * 4 );
 			if ( !sampling ) (advantages, returns, sums) = (gpu.Card( (long)rows * 4 ), gpu.Card( (long)rows * 4 ), gpu.Back( players * 12L ));
@@ -175,7 +189,7 @@ sealed partial class GpuMaths
 			{
 				if ( observer is not null ) Observe( list, world, step );
 				var separate = IndependentDraws?.Invoke() ?? 0;
-				list.Run( gpu.Program( ("choose", played, world.Enabled != 0, DrawGroup, separate != 0), 9, Tile, k => Choose( k, players, each, world.Apart, world.Enabled != 0, separate != 0 ) ), (Gpu.Up( players ) / Tile, 1, 1), policy.Row( policy.Out ), choices.Address, logChances.Address, world.Chosen, (ulong)step, ++thoughts, world.Truth, world.Enabled, separate );
+				list.Run( gpu.Program( ("choose", played, world.Enabled != 0, DrawGroup, separate != 0, ScaleForks), 9, Tile, k => Choose( k, players, each, world.Apart, world.Enabled != 0, separate != 0 ) ), (Gpu.Up( players ) / Tile, 1, 1), policy.Row( policy.Out ), choices.Address, logChances.Address, world.Chosen, (ulong)step, ++thoughts, world.Truth, world.Enabled, separate );
 				list.Wait();
 				world.Step( list );
 			}
@@ -252,7 +266,7 @@ sealed partial class GpuMaths
 	{
 		var (players, steps, apart) = played;
 		var (each, stretches, first, last, starts) = (steps + 1, steps / along, step == 0, step == steps, (!sampling || SaveContexts) && step % along == 0 && step < steps);
-		list.Run( gpu.Program( ("see", played, first, last, starts), 13, Tile, k =>
+		list.Run( gpu.Program( ("see", played, first, last, starts, originsOnly), 13, Tile, k =>
 		{
 			var (p, row) = (k.Group( 0 ), k.Group( 0 ) * each + k.Given( 12 ).As( "u32" ));
 			V Up( V i ) => (i + k.Index) * 4;
@@ -264,8 +278,12 @@ sealed partial class GpuMaths
 				{
 					// There's nothing past the last of them
 					var x = Four( n => inputs % 4 == 0 ? k.Load( "f32", k.Given( 0 ), (i + n) * apart + p ) : (i + n < inputs).Or( k.Load( "f32", k.Given( 0 ), (i + n < inputs).Or( i + n, i ) * apart + p ), k.Const( "f32", 0 ) ) );
-					if ( inputs % 4 == 0 ) k.Store( k.Given( 2 ), row * inputs + i, x );
-					else for ( var n = 0; n < 4; n++ ) { var j = n; k.If( i + j < inputs, () => k.Store( k.Given( 2 ), row * inputs + i + j, k.Load( "f32", k.Given( 0 ), (i + j) * apart + p ) ) ); }
+					if ( !originsOnly || first )
+					{
+						var offset = (originsOnly ? p : row) * inputs + i;
+						if ( inputs % 4 == 0 ) k.Store( k.Given( 2 ), offset, x );
+						else for ( var n = 0; n < 4; n++ ) { var j = n; k.If( i + j < inputs, () => k.Store( k.Given( 2 ), offset + j, k.Load( "f32", k.Given( 0 ), (i + j) * apart + p ) ) ); }
+					}
 					k.Store( k.Given( 4 ), p * Gpu.Up( inputs ) + i, x.As( t ) );
 				} );
 			} );
@@ -329,6 +347,12 @@ sealed partial class GpuMaths
 					continue;
 				}
 				var scores = Enumerable.Range( groupStart[g], groups[g] ).Select( o => k.Load( t, k.Given( 0 ), p * Gpu.Up( actions ) + o ).As( "f32" ) ).ToArray();
+				if ( split && ScaleForks )
+				{
+					var inverse = k.Load( "f32", k.Given( 8 ), p );
+					var scale = (inverse > 0).Or( inverse, k.Const( "f32", 1 ) );
+					for ( int index = 0; index < scores.Length; index++ ) scores[index] *= scale;
+				}
 				var (which, chance) = Pick( k, scores, Chance( k, k.Given( 5 ).As( "u32" ) * groups.Length + g, stream ) );
 				var recorded = which;
 				if ( mask )
