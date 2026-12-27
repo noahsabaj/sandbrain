@@ -178,19 +178,37 @@ template <class Model, int Hidden> struct Stopping {
             float next = n.p * win.value + (1 - n.p) * loss.value;
             float d = s.delta * s.g * (1 - s.g) * (next - n.leaf);
             d += s.costDelta * s.g * (1 - s.g) * (1 + win.work + loss.work);
-            gradient.back() += d;
-            for (int j = 0; j < Hidden; j++) {
-                float v = s.act[j];
-                gradient[output + j] += d * v;
-                float h = d * (1 - v * v) * weights[output + j];
-                for (int k = 0; k < width; k++)
-                    gradient[j * width + k] += h * n.x[k];
-            }
+            accumulate(n.x, s.act, d, gradient);
+        }
+    }
+    void accumulate(const Features &x, const Activation &a, float d, span<float> gradient) const {
+        require(weights.size() == count && gradient.size() == count && gradient.data() != weights.data() &&
+                    std::isfinite(d),
+                "invalid gate derivative");
+        gradient.back() += d;
+        for (int j = 0; j < Hidden; j++) {
+            float v = a[j];
+            gradient[output + j] += d * v;
+            float h = d * (1 - v * v) * weights[output + j];
+            for (int k = 0; k < width; k++)
+                gradient[j * width + k] += h * x[k];
         }
     }
     template <class Race>
     typename Search::Plan decide(const Search &search, const Belief &b, const Race &root, int limit,
                                  Trace &stats, bool tie = false) const {
+        return controlled(
+            search, b, root, limit, stats, [this](Site, const Features &x) { return raw(x); }, tie);
+    }
+    struct Site {
+        int proposal;
+        // Bits after the leading 1 identify a unique sequence of outcomes.
+        unsigned path;
+        bool operator==(const Site &) const = default;
+    };
+    template <class Race, class Control>
+    typename Search::Plan controlled(const Search &search, const Belief &b, const Race &root, int limit,
+                                     Trace &stats, Control control, bool tie = false) const {
         require(weights.size() == count && limit >= 1 && limit <= 16 && std::isfinite(search.radius) &&
                     search.radius > 0,
                 "bad stopping query");
@@ -198,7 +216,7 @@ template <class Model, int Hidden> struct Stopping {
         return search.optimize(b, [&](const Action &a, int &nodes) {
             ++stats.roots;
             auto walk = [&](auto &self, const Belief &parent, const Action &act, const Race &score, int depth,
-                            double mass) -> float {
+                            double mass, unsigned path) -> float {
                 if (depth > limit)
                     throw std::invalid_argument("nonterminal race beyond limit");
                 ++nodes;
@@ -211,7 +229,9 @@ template <class Model, int Hidden> struct Stopping {
                 for (int j = 0; j < 2; j++) {
                     branch[j] = child(search, parent, act, 2 * j - 1, p, depth, sides[j]);
                     if (!branch[j].n.terminal)
-                        logits[j] = raw(branch[j].n.x);
+                        logits[j] = control(Site{stats.roots - 1, 2 * path + unsigned(j)}, branch[j].n.x);
+                    if (!std::isfinite(logits[j]))
+                        throw std::invalid_argument("nonfinite stopping control");
                 }
                 if (!branch[0].n.terminal && !branch[1].n.terminal) {
                     stats.opportunities++;
@@ -232,11 +252,12 @@ template <class Model, int Hidden> struct Stopping {
                         continue;
                     }
                     ++stats.expanded;
-                    q[j] = self(self, r.b, search.follow(r.b), sides[j], depth + 1, mass * (j ? p : 1 - p));
+                    q[j] = self(self, r.b, search.follow(r.b), sides[j], depth + 1, mass * (j ? p : 1 - p),
+                                2 * path + unsigned(j));
                 }
                 return p * q[1] + (1 - p) * q[0];
             };
-            return walk(walk, b, a, root, 1, 1.);
+            return walk(walk, b, a, root, 1, 1., 1u);
         });
     }
 };
