@@ -10,22 +10,19 @@ using Sandbrain;
 // It works on a copy, so there's nothing to add to the game first:
 //   dotnet run -c Release --project Playtest -- ../my_game minutes=10
 
-var options = new Options( args, """
+var options = new Options( args, $"""
 	Play a game over and over, and report what's wrong with it.
 
 	  dotnet run -c Release --project Playtest -- <game folder> [options]
 
 	  minutes=10     how long to play for
 	  play=240       the longest one play can be, in seconds of game time
-	  games=         games to run at once. It's two thirds of the computer's cores if you don't say. Each
-	                 needs a core and about 1 GB of memory
+	{Options.Help}
 	  scene=         the scene to play, if it isn't the one the game starts with. It can be several with commas
 	                 between them, or all, to go on to every scene that players find a way to. Each gets
 	                 this many minutes, and a report of its own
 	  player=        the name of the player's object or component, if it can't tell
 	  report=        where to put the report
-	  frame=0.02     seconds of game time in each frame
-	  engine=        the folder s&box is in, if it can't be found
 	  mode=guided    or random, to press things without any sense
 	""" );
 return options.Try( () =>

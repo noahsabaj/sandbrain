@@ -514,7 +514,7 @@ sealed class GpuNetwork
 			var (i, zero) = (k.Group( 0 ) * Each + k.Index, k.Const( "f32", 0 ));
 			var squared = k.Let( zero );
 			k.Each( Groups, 1, n => squared.Now += k.Load( "f32", k.Given( 5 ), n * Each ) );
-			V Get( int n ) => k.Load( "f32", k.Given( n ), i );
+			V Get( int n ) => k.Read( n, i );
 			var update = squared.Now < 1e30;
 			if ( masked ) update &= k.Load( "u8", k.Given( 8 ), i ).As( "u32" ) > 0;
 			k.If( update, () =>

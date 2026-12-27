@@ -18,7 +18,7 @@ if ( args is [var file] && file.EndsWith( ".safetensors" ) )
 	}
 	return 0;
 }
-var options = new Options( args, """
+var options = new Options( args, $"""
 	Teach a game's LearnedPlayers by playing the real game.
 
 	  dotnet run -c Release --project Practice -- <game folder> [options]
@@ -28,16 +28,13 @@ var options = new Options( args, """
 	  decisions=     how many million decisions each kind of player practises for, instead of minutes. It's
 	                 the same amount of practice however fast or busy the computer is, so it's fairer for
 	                 comparing players
-	  games=         games to run at once. It's two thirds of the computer's cores if you don't say. Each
-	                 needs a core and about 1 GB of memory
+	{Options.Help}
 	  copies=8       copies of the scene in each game. Use 1 if it relies on static variables
 	  scene=         the scene to practise in, if it isn't the one the game starts with
-	  frame=0.02     seconds of game time in each frame
 	  bodies=true    keep character models, for games that depend on them
 	  measure=true   have the games say where their time goes, in their logs
 	  stretch=32     how many decisions in a row are learnt from together: 16, 32 or 64. More helps players
 	                 who have to remember things for longer
-	  engine=        the folder s&box is in, if it can't be found
 	  only=          train just this kind of player
 	  as=            add this to the names of what's saved, to keep several of the same player
 	  resume=true    carry on from last time instead of starting afresh. What's been learned is

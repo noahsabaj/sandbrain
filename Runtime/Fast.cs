@@ -125,6 +125,13 @@ static partial class Fast
 		return With.Ratio( x, top, bottom );
 	}
 
+	internal static float Sum( ReadOnlySpan<float> x )
+	{
+		var sum = 0f;
+		foreach ( var v in x ) sum += v;
+		return sum;
+	}
+
 	/// <summary>From here on, tanh is 1.</summary>
 	public const float Most = 7.9053111f;
 

@@ -169,7 +169,7 @@ public sealed class Thinker
 			case Op.Add: for ( var i = 0; i < length; i += 4 ) Put( Four( a, i ) + Four( b, i ) * s.By, row, at + i, length - i ); break;
 			case Op.Times: for ( var i = 0; i < length; i += 4 ) Put( Four( a, i ) * (b.Length == 1 ? new Float4( b[0] ) : Four( b, i )), row, at + i, length - i ); break;
 			case Op.Norm or Op.Unit:
-				var middle = s.Op == Op.Unit ? 0f : Average( a );
+				var middle = s.Op == Op.Unit ? 0f : Fast.Sum( a ) / a.Length;
 				var size = 1e-6f;
 				foreach ( var x in a ) size += (x - middle) * (x - middle) / (s.Op == Op.Unit ? 1 : a.Length);
 				size = 1f / MathF.Sqrt( size );
@@ -187,7 +187,6 @@ public sealed class Thinker
 			case Op.Join: a.CopyTo( to ); break;
 		}
 	}
-	static float Average( ReadOnlySpan<float> x ) { var sum = 0f; foreach ( var v in x ) sum += v; return sum / x.Length; }
 
 	/// <summary>What goes into one of the layers, when it's just one after another.</summary>
 	internal ReadOnlySpan<float> Into( int layer ) => Of( net.Plan.Steps[0][layer].A );

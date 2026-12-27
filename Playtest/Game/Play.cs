@@ -350,7 +350,7 @@ internal sealed class Play
 
 		if ( !FindPlayer() )
 		{
-			if ( Time > 20f && Happened.Count == 0 ) { Fault( "No player", null ); End(); }
+			if ( Time > 20f && Happened.Count == 0 ) { Fault( Faults.Nobody, null ); End(); }
 			return;
 		}
 		Move();
@@ -496,7 +496,7 @@ internal sealed class Play
 		if ( fallingFor == 0f ) fellAt = Position.WithZ( lastGround.z );
 		fallingFor += WatchEvery;
 		if ( fallingFor < 12f ) return;
-		Fault( "Fell out of the world", fellAt );
+		Fault( Faults.Fell, fellAt );
 		End();
 	}
 
@@ -537,7 +537,7 @@ internal sealed class Play
 
 		var patience = Happened.Count > escape.News ? 60f : 35f;
 		if ( trying < patience ) return;
-		Fault( Boxed() && (!controller.IsValid() || controller.UseInputControls) ? "Stuck in place" : "Controls do nothing", Position );
+		Fault( Boxed() && (!controller.IsValid() || controller.UseInputControls) ? Faults.Stuck : Faults.Nothing, Position );
 		End();
 	}
 

@@ -148,6 +148,9 @@ abstract class Kernel
 	public abstract V Load( string t, V at, V i );
 	public abstract void Store( V at, V i, V x );
 
+	/// <summary>A number out of one of the tables that it's been given.</summary>
+	public V Read( int given, V i ) => Load( "f32", Given( given ), i );
+
 	/// <summary>Four that are next to each other, at once.</summary>
 	public abstract V[] Load4( string t, V at, V i );
 

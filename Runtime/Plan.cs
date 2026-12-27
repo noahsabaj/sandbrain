@@ -15,6 +15,7 @@ public enum Op { See, Layer, Tanh, Sigmoid, Add, Times, Norm, Unit, Softmax, Mul
 public readonly record struct Block( int Of, int At, int Length )
 {
 	public Block Slice( int at, int length ) => at >= 0 && length > 0 && at + length <= Length ? new( Of, At + at, length ) : throw new ArgumentException( $"There are only {Length} numbers there" );
+	internal bool Meets( Block other ) => Of == other.Of && At < other.At + other.Length && other.At < At + Length;
 	public override string ToString() => $"#{Of}[{At}..{At + Length}]";
 }
 
@@ -270,8 +271,7 @@ public sealed class Plan
 			if ( Is( i, Op.Recall ) ) (where[i], held) = (new( recalled, held, made[i].Size ), held + made[i].Size);
 			if ( made[i].Op is not (Op.Tanh or Op.Sigmoid) ) continue;
 			var x = made[i].From[0];
-			bool Touches( Block y ) => y.Of == x.Of && y.At < x.At + x.Length && x.At < y.At + y.Length;
-			if ( Is( x.Of, Op.Layer ) && !made.Where( ( e, n ) => n != i && e.Op != Op.Lean && e.From.Any( Touches ) ).Any() ) where[i] = x;
+			if ( Is( x.Of, Op.Layer ) && !made.Where( ( e, n ) => n != i && e.Op != Op.Lean && e.From.Any( x.Meets ) ).Any() ) where[i] = x;
 		}
 		int Length( int row ) => row == recalled ? held : made[row].Size;
 		bool IsWhole( Block x ) => x.At == 0 && x.Length == Length( x.Of ) && x.Of != recalled;

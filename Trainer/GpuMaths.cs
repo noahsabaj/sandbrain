@@ -256,7 +256,7 @@ sealed partial class GpuMaths : Maths
 	{
 		var (n, zero, one) = (k.Group( 0 ) * Tile + k.Index, k.Const( "f32", 0 ), k.Const( "f32", 1 ));
 		var (row, isThere) = Find( k, k.Given( 0 ), n, k.Given( 13 ).As( "u32" ) );
-		V Fact( int which ) => k.Load( "f32", k.Given( which ), row );
+		V Fact( int which ) => k.Read( which, row );
 		var scores = Enumerable.Range( 0, actions ).Select( o => k.Load( t, k.Given( 5 ), n * Gpu.Up( actions ) + o ).As( "f32" ) ).ToArray();
 		var valid = new V[groups.Length];
 		var (p, logs, chosen, entropies, now, unsure, guessed, second) = (new V[actions], new V[actions], new V[actions], new V[groups.Length], zero, zero, zero, zero);

@@ -88,13 +88,6 @@ static class Rows
 			Unsafe.Add( ref x, i ) = T.To( new V( Unsafe.Add( ref x, i ) ), new V( Unsafe.Add( ref p, i ) ), new V( Unsafe.Add( ref q, i ) ), scale )[0];
 	}
 
-	public static float Sum( ReadOnlySpan<float> a )
-	{
-		var total = 0f;
-		foreach ( var x in a ) total += x;
-		return total;
-	}
-
 	/// <summary>What a times b adds up to.</summary>
 	public static float Dot( ReadOnlySpan<float> a, ReadOnlySpan<float> b )
 	{

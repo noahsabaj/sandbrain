@@ -11,6 +11,14 @@ namespace Sandbrain;
 /// <summary>What somebody asked for when they started the program: a game's folder, and options such as minutes=10.</summary>
 sealed class Options
 {
+	/// <summary>What there is to say about running games, whatever for.</summary>
+	public const string Help = """
+		  games=         games to run at once. It's two thirds of the computer's cores if you don't say. Each
+		                 needs a core and about 1 GB of memory
+		  frame=0.02     seconds of game time in each frame
+		  engine=        the folder s&box is in, if it can't be found
+		""";
+
 	readonly string[] args;
 	readonly List<PosixSignalRegistration> heeded = new();
 

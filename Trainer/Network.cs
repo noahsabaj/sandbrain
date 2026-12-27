@@ -242,7 +242,7 @@ public sealed unsafe class Network
 				var scale = Measure( a, s.Op, stackalloc float[a.Length] );
 				Rows.Change<AddScaled>( aWrong, wrong, by: scale );
 				Rows.Change<AddScaled>( aWrong, to, by: -scale * Rows.Dot( wrong, to ) / (s.Op == Op.Norm ? a.Length : 1) );
-				if ( s.Op == Op.Norm ) Rows.Change<Shifted>( aWrong, by: -scale * Rows.Sum( wrong ) / a.Length );
+				if ( s.Op == Op.Norm ) Rows.Change<Shifted>( aWrong, by: -scale * Fast.Sum( wrong ) / a.Length );
 				break;
 			case Op.Softmax:
 				var usual = Rows.Dot( wrong, to );
@@ -274,7 +274,7 @@ public sealed unsafe class Network
 	static float Measure( ReadOnlySpan<float> x, Op op, Span<float> off )
 	{
 		x.CopyTo( off );
-		if ( op == Op.Norm ) Rows.Change<Shifted>( off, by: -Rows.Sum( x ) / x.Length );
+		if ( op == Op.Norm ) Rows.Change<Shifted>( off, by: -Fast.Sum( x ) / x.Length );
 		return 1f / MathF.Sqrt( Rows.Dot( off, off ) / (op == Op.Unit ? 1 : x.Length) + 1e-6f );
 	}
 

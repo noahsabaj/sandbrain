@@ -131,7 +131,7 @@ sealed class GpuPlan
 				case Op.Sigmoid: where[i] = Each( v => v[0].Sigmoid, from ); Things[^1].Slope = y => y * (1 - y); break;
 				case Op.Add: where[i] = Each( v => v[0] + v[1] * e.By, from ); break;
 				case Op.Times: where[i] = Each( v => v[0] * v[1], from ); break;
-				case Op.Multiply: where[i] = Table( rows, size / rows, from[0], Meet( from[0], from[1] ) ? Each( v => v[0], from[1] ) : from[1] ); break;
+				case Op.Multiply: where[i] = Table( rows, size / rows, from[0], from[0].Meets( from[1] ) ? Each( v => v[0], from[1] ) : from[1] ); break;
 				case Op.Join: if ( OnlyForLayers( i ) ) beside[i] = from; else where[i] = Joined( from, turn, sort ); break;
 				case Op.Norm or Op.Unit:
 					var many = e.Op == Op.Norm ? size : 1;
@@ -146,7 +146,7 @@ sealed class GpuPlan
 					break;
 				case Op.Layer:
 					// It can go in from a few places, if they're cut so that they can be multiplied. Copying them side by side would take longer than that
-					var apart = from.Length <= 4 && !from.Where( ( a, n ) => from.Skip( n + 1 ).Any( b => Meet( a, b ) ) ).Any() && from.Index().All( f => f.Item.At % along == 0 && (f.Index == from.Length - 1 || f.Item.Length % along == 0)
+					var apart = from.Length <= 4 && !from.Where( ( a, n ) => from.Skip( n + 1 ).Any( a.Meets ) ).Any() && from.Index().All( f => f.Item.At % along == 0 && (f.Index == from.Length - 1 || f.Item.Length % along == 0)
 						&& Things[f.Item.Of] is { Repeats: false } y && (y.T == t || y.Each is not null && y.Home == f.Item) );
 					if ( apart ) foreach ( var f in from ) Things[f.Of].T = t;
 					where[i] = New( size, apart ? from : [Joined( from, turn - 1, t )], layer: own.IndexOf( e.Number ), of: t ).Home;
@@ -172,7 +172,7 @@ sealed class GpuPlan
 					levels[x.Id] = Math.Max( levels[x.Id], x.Each is not null && y.Each is not null && f == y.Home && f.Of == y.Id ? levels[y.Id] : levels[y.Id] + 1 );
 
 			// Going back, no two of them can say how wrong the same number was at once, unless they're done together
-			while ( before.Any( y => levels[y.Id] == levels[x.Id] && y.From.Any( a => x.From.Any( b => Meet( a, b ) && (a != b || x.Each is null || y.Each is null || x.Size != y.Size) ) ) ) ) levels[x.Id]++;
+			while ( before.Any( y => levels[y.Id] == levels[x.Id] && y.From.Any( a => x.From.Any( b => a.Meets( b ) && (a != b || x.Each is null || y.Each is null || x.Size != y.Size) ) ) ) ) levels[x.Id]++;
 		}
 		Run[][] all = Things.Where( x => !x.IsRow || x.IsLayer ).GroupBy( x => (x.Turn, Level: levels[x.Id], x.Each is null ? -x.Id - 1 : x.Size) ).Select( g => new Run( g.Key.Turn, g.Key.Level, g.ToArray() ) )
 			.GroupBy( r => r.Turn ).OrderBy( g => g.Key ).Select( g => g.OrderBy( r => r.Level ).ToArray() ).ToArray();
@@ -224,5 +224,4 @@ sealed class GpuPlan
 
 	/// <summary>Whether anything says how wrong it was.</summary>
 	public bool Matters( Thing x ) => x.Keeps >= 0 || Wrongs.ContainsKey( x.Home.Of );
-	static bool Meet( Block a, Block b ) => a.Of == b.Of && a.At < b.At + b.Length && b.At < a.At + a.Length;
 }

@@ -425,9 +425,9 @@ sealed class Dials : ICardWorld
 	public Dials( Gpu gpu ) { this.gpu = gpu; (sees, ended, chosen, rewards) = (gpu.Card( Many * Seen * 4 ), gpu.Card( Many * 4 ), gpu.Card( Many * 8 ), gpu.Card( Many * 4 )); var list = gpu.New(); Show( list ); list.Start(); }
 	void Show( Gpu.List list ) => list.Run( gpu.Program( "show", 5, 1, k =>
 	{
-		var (p, now) = (k.Group( 0 ), k.Given( 4 ).As( "u32" )); Kernel.V Get( int from, Kernel.V i ) => k.Load( "f32", k.Given( from ), i );
+		var (p, now) = (k.Group( 0 ), k.Given( 4 ).As( "u32" )); 
 		for ( var n = 0; n < Seen; n++ ) k.Store( k.Given( 0 ), p + (double)(n * Many), ((p * 3 + now * 7 + (double)(n * 5)) % 11).As( "f32" ) / 8 + -0.5 );
-		k.Store( k.Given( 1 ), p, ((now + p) % 5).Is( 0 ).Or( k.Const( "f32", 1 ), k.Const( "f32", 0 ) ) ); k.Store( k.Given( 3 ), p, Get( 2, p ) + Get( 2, p + (double)Many ) * -0.5 + (p % 3).As( "f32" ) );
+		k.Store( k.Given( 1 ), p, ((now + p) % 5).Is( 0 ).Or( k.Const( "f32", 1 ), k.Const( "f32", 0 ) ) ); k.Store( k.Given( 3 ), p, k.Read( 2, p ) + k.Read( 2, p + (double)Many ) * -0.5 + (p % 3).As( "f32" ) );
 	} ), (Many, 1, 1), sees.Address, ended.Address, chosen.Address, rewards.Address, (ulong)look );
 	public void Step( Gpu.List list ) { look++; Show( list ); }
 }

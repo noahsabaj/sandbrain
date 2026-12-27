@@ -36,6 +36,12 @@ internal sealed class Button
 	public bool WhileMoving { get; set; }
 }
 
+/// <summary>What can be wrong with a game.</summary>
+internal static class Faults
+{
+	public const string Stuck = "Stuck in place", Nothing = "Controls do nothing", Fell = "Fell out of the world", Nobody = "No player";
+}
+
 /// <summary>Something that looks like a fault.</summary>
 internal sealed class Problem
 {

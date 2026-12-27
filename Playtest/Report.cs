@@ -240,10 +240,10 @@ sealed partial class Report
 
 		var explain = new Dictionary<string, string>
 		{
-			["Stuck in place"] = "The player was shut in and couldn't get out in any direction, even by jumping or pressing every button.",
-			["Controls do nothing"] = "There was room to move, but nothing the player pressed did anything for at least half a minute.",
-			["Fell out of the world"] = "The player went on falling and the game never brought them back.",
-			["No player"] = "Nobody could find who the player is. Say which object it is with player=<name>."
+			[Faults.Stuck] = "The player was shut in and couldn't get out in any direction, even by jumping or pressing every button.",
+			[Faults.Nothing] = "There was room to move, but nothing the player pressed did anything for at least half a minute.",
+			[Faults.Fell] = "The player went on falling and the game never brought them back.",
+			[Faults.Nobody] = "Nobody could find who the player is. Say which object it is with player=<name>."
 		};
 		foreach ( var kind in problems.GroupBy( p => p.Problem.Kind ) )
 		{
@@ -252,7 +252,7 @@ sealed partial class Report
 			{
 				var first = left[0].Problem;
 				// Losing the controls has to do with what had just happened, and not with where they were standing
-				var news = kind.Key == "Controls do nothing" ? first.State.Where( f => !place_start( f ) ).ToHashSet() : [];
+				var news = kind.Key == Faults.Nothing ? first.State.Where( f => !place_start( f ) ).ToHashSet() : [];
 				var alike = left.Where( p => first.Where is null || news.Overlaps( p.Problem.State ) || (p.Problem.Where is { } w && Close( w, first.Where, 130, 130 )) ).ToList();
 				left = left.Except( alike ).ToList();
 				if ( first.Where is not null )

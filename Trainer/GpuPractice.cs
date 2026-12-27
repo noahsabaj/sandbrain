@@ -218,7 +218,7 @@ sealed partial class GpuMaths
 		{
 			Everybody( k, players, ( p, zero ) =>
 			{
-				V Get( int which, V n ) => k.Load( "f32", k.Given( which ), p * each + n );
+				V Get( int which, V n ) => k.Read( which, p * each + n );
 				var (running, next, sum, squares, reward) = (k.Let( zero ), k.Let( Get( 0, k.Const( "u32", steps ) ) ), k.Let( zero ), k.Let( zero ), k.Let( zero ));
 				k.Each( steps, 1, n =>
 				{
