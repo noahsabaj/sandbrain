@@ -35,7 +35,22 @@ abstract class Kernel
 		public V Is( double b ) => K.Do( "bool", F ? 180 : 170, this, K.Const( T, b ) );
 		public V Or( V a, V b ) => K.Do( a.T, 169, this, a, b );
 		public V Tanh => K.Do( T, Known + 21, this );
-		public V Sigmoid => 1 / (K.Do( T, Known + 27, -this ) + 1);
+		public V Sigmoid
+		{
+			get
+			{
+				// Differentiate from the result even when the gate is recomputed.
+				// For a very negative input, going through exp would multiply zero by infinity.
+				int first = K.Here;
+				var y = 1 / (K.Do( T, Known + 27, -this ) + 1);
+				if ( K.Here > first )
+				{
+					K.tape.RemoveRange( first, K.Here - first );
+					K.Remember( y, this, static value => value * (1 - value) );
+				}
+				return y;
+			}
+		}
 		public V Exp => K.Do( T, Known + 27, this );
 		public V Log => K.Do( T, Known + 28, this );
 		public V Root => K.Do( T, Known + 31, this );

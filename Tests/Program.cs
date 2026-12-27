@@ -259,10 +259,17 @@ string noCard = null; try { Gpu.Find().Dispose(); } catch ( PlatformNotSupported
 {
 	// The graphics card against the processor, when they learn from the same decisions. It usually works in 16 bits, and in 32 it should come to the same.
 	// Only one thread helps, because what threads add up between them depends a little on who does what
-	float[][] Taught( Plan plan, bool graphics, bool exact )
+	float[][] Taught( Plan plan, bool graphics, bool exact, bool saturate = false )
 	{
 		Environment.SetEnvironmentVariable( "SANDBRAIN_EXACT", exact ? "1" : "0" ); var luck = new Random( 3 ); float[] Any( int count ) => Enumerable.Range( 0, count ).Select( _ => luck.NextSingle() * 2f - 1f ).ToArray();
 		var ppo = new Ppo( new Kind { Sees = [plan.Seen.Length], Decides = [plan.Out.Length - 2, 2], Plan = plan }, 5 ); float[][] found = null; ppo.Peek = all => found ??= all;
+		if ( saturate )
+		{
+			var layer = plan.Layers[0];
+			int bias = layer.From * layer.To;
+			ppo.policy.Parameters[bias] = -128;
+			ppo.policy.Parameters[bias + 1] = 128;
+		}
 		var lived = Enumerable.Range( 0, 9 ).Select( who =>
 		{
 			var f = new Fragment( ppo.Kind ); Any( f.Remembered.Length ).CopyTo( f.Remembered, 0 );
@@ -277,6 +284,26 @@ string noCard = null; try { Gpu.Find().Dispose(); } catch ( PlatformNotSupported
 		return [.. found, .. ppo.policy.Pieces( "" ).Concat( ppo.value.Pieces( "" ) ).Select( x => x.Item2 ).OfType<float[]>(), [(float)ppo.ValueLoss, (float)ppo.Foreseen], [(float)ppo.Moved]];
 	}
 	double Off( float[][] a, float[][] b ) => a.Zip( b, ( x, y ) => Math.Sqrt( x.Zip( y, ( p, q ) => (p - (double)q) * (p - q) ).Sum() / y.Sum( q => q * (double)q ) ) ).Max();
+	if ( noCard is null )
+	{
+		// The gate is only used inside a product, so backward must recompute it.
+		// Its first two outputs should saturate without spoiling the other gradients.
+		double error = 0;
+		foreach ( int width in new[] { 7, 16 } )
+		{
+			var gates = new Plan( 8, "saturated gates" );
+			var x = gates.Layer( gates.Seen, width );
+			gates.Layer( gates.Times( gates.Sigmoid( x ), gates.Tanh( x ) ), 6 );
+			var cpu = Taught( gates, false, false, true )[0];
+			foreach ( bool exact in new[] { true, false } )
+			{
+				var card = Taught( gates, true, exact, true )[0];
+				if ( !card.All( float.IsFinite ) || !card.Take( width * 9 ).Any( g => g != 0 ) ) error = double.PositiveInfinity;
+				else error = Math.Max( error, Apart( cpu, card ) );
+			}
+		}
+		Check( "recomputed saturated sigmoids keep gradients finite", error < 0.002, $"maximum gradient difference {error:G3}" );
+	}
 	Plan[] plans = noCard is null ? [Plan.Usual( [7, 6] ), Temporal.Clocked( 15, [32, 16], 8, 8, 6 ), Temporal.Clocked( 15, [32, 16], 8, 8, 6, true ), Temporal.Feedback( 16, 32, 16, 8, 6 ), Plastic.Programmed( 16, 32, 16, 8, 6 ), Plastic.Programmed( 16, 32, 16, 8, 6, 0f, true ), Attention.Read( 7, 4, 12, 16, 8, 6, 4 ), Temporal.Adaptive( 16, [32, 16], 8, 8, 6 ), Temporal.Adaptive( 16, [32, 16], 8, 8, 6, true ), Plan.Usual( sizes ), Plan.Usual( sizes, 8 ), Plan.Usual( sizes, 70, 2 ), Plan.Usual( [50, 48, 32, 6], 16 ), Plan.Usual( [90, 160, 80, 9], 48 ), Everything(), .. Enumerable.Range( 0, 12 ).Select( n => Anything( new Random( n ) ) )] : [];
 	var off = plans.Select( p => { var right = Taught( p, false, false ); return (Exact: Off( Taught( p, true, true ), right ), Quick: Off( Taught( p, true, false ), right )); } ).DefaultIfEmpty().ToArray();
 	Check( "the graphics card teaches just what the processor does", off.All( x => x.Exact < 1e-4 && x.Quick < 0.05 ), noCard ?? $"{plans.Length} kinds of network, off by {off.Max( x => x.Exact ):0.0e+0} at most in 32 bits, and in 16 by {off.Average( x => x.Quick ):0.0e+0} usually and {off.Max( x => x.Quick ):0.0e+0} at most" );
