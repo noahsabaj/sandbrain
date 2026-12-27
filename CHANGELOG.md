@@ -5,6 +5,8 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 
 ## Unreleased
 
+- Allow previous memory to modulate gate and candidate inputs in `Plastic.Programmed`. Grow an existing feedback checkpoint into this topology while preserving its controls and optimizer state.
+
 - Add recurrent feedback, two coupled memories with independent or shared write gates, external pulses and conditioning vectors. The new constructors use the existing plan format.
 - Compare actions from the same recurrent state with `Alternatives`. A committed branch carries its output, memory and intermediate features. The live random stream advances by a single decision.
 - Add resumable minibatch supervision and regularized linear prediction to the trainer.

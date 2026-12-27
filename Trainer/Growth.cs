@@ -27,24 +27,25 @@ public sealed partial class Ppo
 		if ( logits != null && (logits.Length != larger.Decides.Total || logits.Any( r => r == null ||
 			r.Any( i => (uint)i >= source.Decides.Total ) || r.Distinct().Count() != r.Length )) )
 			throw new ArgumentException( "Supply a set of original logit indices for every new score." );
-		static (int First, int Second, int Memory, bool Dynamic) Read( Plan p )
+		static (int First, int Second, int Memory, bool Dynamic, bool Recurrent) Read( Plan p )
 		{
 			var l = p.Layers;
 			if ( p.Remembers == 0 ? l.Length != 3 : l.Length is not (4 or 5) )
 				throw new ArgumentException( "Expected two hidden layers and at most one feedback bank." );
 			int x = p.Seen.Length, a = l[0].To, b = l[1].To, m = p.Remembers, y = p.Out.Length;
+			bool recurrent = l.Length == 5 && l[2].To == m;
 			var expected = m == 0 ? Plan.Usual( [x, a, b, y] ) :
-				l.Length == 4 ? Temporal.Feedback( x, a, b, m, y ) : Plastic.Programmed( x, a, b, m, y );
+				l.Length == 4 ? Temporal.Feedback( x, a, b, m, y ) : Plastic.Programmed( x, a, b, m, y, 0, recurrent );
 			// Initialization offsets never participate in inference.
 			static string Body( Plan graph ) => string.Join( ";", graph.ToString().Split( "; " ).Where( t => !t.StartsWith( "Lean ", StringComparison.Ordinal ) ) );
 			if ( Body( expected ) != Body( p ) ) throw new ArgumentException( "Unexpected feedback topology." );
-			return (a, b, m, l.Length == 5);
+			return (a, b, m, l.Length == 5, recurrent);
 		}
-		var (x, y, memory, dynamic) = Read( source.Plan );
-		var (u, v, width, programmed) = Read( larger.Plan );
+		var (x, y, memory, dynamic, writes) = Read( source.Plan );
+		var (u, v, width, programmed, writable) = Read( larger.Plan );
 		if ( width == 0 || memory == 0 && !freshValue )
 			throw new ArgumentException( "Adding feedback requires a recurrent destination and a fresh latent-input critic." );
-		if ( x > u || y > v || memory > width || dynamic && !programmed || larger.Hidden is not { Length: 2 }
+		if ( x > u || y > v || memory > width || dynamic && !programmed || writes && !writable || larger.Hidden is not { Length: 2 }
 			|| larger.Hidden[0] != u || larger.Hidden[1] != v )
 			throw new ArgumentException( "Expand the hidden sizes and memory without shrinking the readout." );
 		var original = new Kind { Name = larger.Name, Rules = source.Rules, Sees = source.Sees,
@@ -59,6 +60,8 @@ public sealed partial class Ppo
 		var mind = Follow( y, v, memory );
 		if ( dynamic ) mind = [.. mind, .. Enumerable.Range( v + width, memory )];
 		var gates = Follow( memory, width, memory );
+		int change = writable ? 3 : 2;
+		var update = writes ? mind : Follow( y, v, memory );
 		foreach ( var (from, to, actor) in new[] { (old.policy, grown.policy, true), (old.value, grown.value, false) } )
 		{
 			if ( !actor && freshValue ) continue;
@@ -87,17 +90,17 @@ public sealed partial class Ppo
 				{
 					Copy( 0, 0, First( source.Sees.Total ), First( x ) );
 					Copy( 1, 1, Follow( x, u, memory ), First( y ) );
-					if ( memory > 0 ) Copy( 2, 2, Follow( y, v, memory ), gates );
+					if ( memory > 0 ) Copy( writes ? 3 : 2, change, update, gates );
 					else if ( piece == 0 )
 					{
 						// Every new channel initially writes at the same rate. The
 						// candidate paths remain random and the readout ignores them.
-						int first = to.Plan.Layers.Take( 2 ).Sum( l => (l.From + 1) * l.To );
-						int columns = to.Plan.Layers[2].From;
+						int first = to.Plan.Layers.Take( change ).Sum( l => (l.From + 1) * l.To );
+						int columns = to.Plan.Layers[change].From;
 						Array.Clear( b, first, width * columns );
 						Array.Clear( b, first + 2 * width * columns, width );
 					}
-					if ( dynamic ) Copy( 3, 3, First( y ), First( memory ) );
+					if ( dynamic ) Copy( writes ? 2 : 3, writable ? 2 : 3, First( y ), First( memory ) );
 					if ( logits == null ) Copy( from.Plan.Layers.Length - 1, to.Plan.Layers.Length - 1, mind, First( source.Decides.Total ) );
 					else
 					{
@@ -132,7 +135,7 @@ public sealed partial class Ppo
 		if ( freshValue ) grown.Notes["fresh value"] = "true";
 		if ( encoder != null )
 		{
-			var (units, features, recurrence, _) = Read( encoder.Plan );
+			var (units, features, recurrence, _, _) = Read( encoder.Plan );
 			if ( recurrence != 0 || units != u - x || features != v - y || encoder.Rules != source.Rules ||
 				!encoder.Sees.SequenceEqual( source.Sees ) || !source.Middle.AsSpan().SequenceEqual( encoder.Middle ) ||
 				!source.Spread.AsSpan().SequenceEqual( encoder.Spread ) )

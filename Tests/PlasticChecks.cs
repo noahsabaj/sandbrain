@@ -7,10 +7,10 @@ static class PlasticChecks
 	public static void Run( Action<string, bool, string> check )
 	{
 		var rng = new Random( 90907 );
-		Kind KindOf( int h, int l, int cells, bool plastic = true ) => new()
+		Kind KindOf( int h, int l, int cells, bool plastic = true, bool writes = false ) => new()
 		{
 			Name = "spec", Rules = "r", Sees = [14], Decides = [2, 2, 3], Hidden = [h, l], Memory = cells,
-			Plan = plastic ? Plastic.Programmed( 14, h, l, cells, 7 ) : Temporal.Feedback( 14, h, l, cells, 7 )
+			Plan = plastic ? Plastic.Programmed( 14, h, l, cells, 7, 0f, writes ) : Temporal.Feedback( 14, h, l, cells, 7 )
 		};
 		float Draw() => 2f * rng.NextSingle() - 1;
 		float[] Values( int length ) => Enumerable.Range( 0, length ).Select( _ => Draw() ).ToArray();
@@ -38,15 +38,16 @@ static class PlasticChecks
 			}
 			check( "compiled conditional weight edit preserves memory", gap < .00001f, $"raw inputs {raw}, largest difference {gap:g4}" );
 		}
-		foreach ( bool dynamic in new[] { false, true } )
+		foreach ( var (dynamic, writes, add) in new[] { (false,false,false), (true,false,false),
+			(false,false,true), (true,false,true), (true,true,true) } )
 		{
-			var before = new Ppo( KindOf( 32, 16, 8, dynamic ), 11 );
+			var before = new Ppo( KindOf( 32, 16, 8, dynamic, writes ), 11 );
 			foreach ( var net in new[] { before.policy, before.value } ) for ( int j = 1; j < 3; j++ )
 			{
 				var buffer = (float[])net.Pieces( "" )[j].Item2;
 				for ( int k = 0; k < buffer.Length; k++ ) buffer[k] = rng.NextSingle();
 			}
-			var newer = KindOf( 48, 32, 16 );
+			var newer = KindOf( 48, 32, 16, true, add );
 			var body = Ppo.GrowFeedback( before.Keep(), newer, 12 );
 			var restored = new Ppo( newer, 1001 );
 			restored.Resume( body.Keep() );
@@ -70,7 +71,7 @@ static class PlasticChecks
 					float[] Sorted( Network p ) => ((float[])p.Pieces( "" )[j].Item2).Where( f => f != 0 ).Order().ToArray();
 					moments &= Sorted( src ).SequenceEqual( Sorted( dst ) );
 				}
-			check( "wider recurrent policy preserves decisions, critic, carry and moments", moments && worst < 1e-5f, $"modulated start {dynamic}, max discrepancy {worst:g4}" );
+			check( "wider recurrent policy preserves decisions, critic, carry and moments", moments && worst < 1e-5f, $"modulated start {dynamic}, writes {writes} to {add}, max discrepancy {worst:g4}" );
 		}
 		var combo = new Kind { Sees = [14], Decides = [4, 1, 3], Hidden = [32, 16], Rules = "r", Name = "spec",
 			Plan = Plastic.Programmed( 14, 32, 16, 8, 8 ) };
@@ -91,6 +92,10 @@ static class PlasticChecks
 		try { Ppo.GrowFeedback( student.Keep(), KindOf( 16, 16, 8 ), 88 ); }
 		catch ( ArgumentException ) { caught = true; }
 		check( "growth rejects a smaller layer", caught, "32 to 16" );
+		caught = false;
+		try { Ppo.GrowFeedback( new Ppo( KindOf( 32, 16, 8, true, true ), 42 ).Keep(), KindOf( 32, 16, 8 ), 5 ); }
+		catch ( ArgumentException ) { caught = true; }
+		check( "growth cannot drop modulated writes", caught, "same hidden dimensions" );
 
 		var feed = new Ppo( new Kind { Sees = [14], Decides = combo.Decides, Hidden = [32, 16], Rules = "r", Name = "instant" }, 750 );
 		bool protectedValue = false;
