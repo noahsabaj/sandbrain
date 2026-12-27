@@ -76,8 +76,7 @@ public sealed partial class Ppo
 					var (w, h) = from.Plan.Layers[layer];
 					var (w2, h2) = to.Plan.Layers[target];
 					if ( columns.Length != w || rows.Length != h ) throw new ArgumentException( "Expected a complete layer map." );
-					int i = from.Plan.Layers.Take( layer ).Sum( l => (l.From + 1) * l.To );
-					int j = to.Plan.Layers.Take( target ).Sum( l => (l.From + 1) * l.To );
+					int i = from.Plan.Start( layer ), j = to.Plan.Start( target );
 					for ( int row = 0; row < h; row++ )
 					{
 						int dest = j + rows[row] * w2;
@@ -95,7 +94,7 @@ public sealed partial class Ppo
 					{
 						// Every new channel initially writes at the same rate. The
 						// candidate paths remain random and the readout ignores them.
-						int first = to.Plan.Layers.Take( change ).Sum( l => (l.From + 1) * l.To );
+						int first = to.Plan.Start( change );
 						int columns = to.Plan.Layers[change].From;
 						Array.Clear( b, first, width * columns );
 						Array.Clear( b, first + 2 * width * columns, width );

@@ -44,8 +44,10 @@ return options.Try( () =>
 {
 	var (home, minutes, enough, clock) = (Path.GetDirectoryName( options.Project ), options.Number( "minutes", 10 ), options.Number( "decisions", 0 ) * 1e6, Stopwatch.StartNew());
 	using var games = new Games( options.Project, options );
-	var settings = new PracticeSettings { Scene = options["scene", games.StartupScene], Copies = options.Whole( "copies", 8 ), Frame = options.Number( "frame", 0.02f ), Bodies = options["bodies", ""] == "true", Measure = options["measure", ""] == "true" };
-	var school = new School( games.Post, options, Path.Combine( home, ".sandbrain" ) );
+	var settings = new PracticeSettings { Scene = options["scene", games.StartupScene], Bodies = options.Flag( "bodies" ), Measure = options.Flag( "measure" ) };
+	(settings.Copies, settings.Frame) = (options.Whole( "copies", settings.Copies ), options.Number( "frame", settings.Frame ));
+	var kept = Path.Combine( home, ".sandbrain" );
+	var school = new School( games.Post, options, kept );
 	if ( !games.IsFast )
 		Console.WriteLine( "This game's code is compiled for debugging, and networks run many times slower that way. To practise faster, set\nits compiler to Release in Project Settings, or add \"Compiler\": { \"ReleaseMode\": \"Release\" } to Metadata in its .sbproj." );
 	Console.WriteLine( $"Starting {options.Count} games of {Path.GetFileNameWithoutExtension( options.Project )}, with {settings.Copies} copies of {settings.Scene} in each" );
@@ -76,8 +78,8 @@ return options.Try( () =>
 				}
 
 				// What's kept to carry on from says which network it had got to, so that comes second
-				try { Console.WriteLine( $"Saved {p.Save( Path.Combine( home, "Code", "Sandbrain", "Brains" ) )}" ); }
-				finally { p.Keep( Path.Combine( home, ".sandbrain" ) ); }
+				try { Console.WriteLine( $"Saved {p.Save( Path.Combine( home, "Code", Protocol.Brains ) )}" ); }
+				finally { p.Keep( kept ); }
 			}
 			catch ( Exception e ) { Console.WriteLine( $"{p.Kind.Name} couldn't be saved: {e.Message}" ); }
 	}

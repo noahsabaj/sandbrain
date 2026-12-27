@@ -103,6 +103,6 @@ public static class Temporal
 			Array.Copy( weights, start + rows[i] * width, kept, start + i * width, width );
 			kept[kept.Length - rows.Length + i] = weights[weights.Length - last.Size + rows[i]];
 		}
-		return new NeuralNet( plan, kept ).Taught( source.Sees, outputs, source.Rules ).Taking( source.Middle, source.Spread );
+		return source.Rebuilt( plan, kept, outputs );
 	}
 }

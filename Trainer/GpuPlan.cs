@@ -46,8 +46,9 @@ sealed class GpuPlan
 	}
 
 	/// <summary>Things of the same size that can be done together, because whatever they need from each other is in the same place. Or a table, or a layer.</summary>
-	public sealed record Run( int Turn, int Level, Thing[] All )
+	public sealed record Run( int Level, Thing[] All )
 	{
+		public int Turn => All[0].Turn;
 		public int Size => All[0].Size;
 
 		/// <summary>What they need that isn't among them.</summary>
@@ -136,7 +137,7 @@ sealed class GpuPlan
 				case Op.Norm or Op.Unit:
 					var many = e.Op == Op.Norm ? size : 1;
 					var off = e.Op == Op.Norm ? Each( v => v[0] - v[1] / many, from[0], Total( from[0] ) ) : from[0];
-					where[i] = Each( v => v[0] / (v[1] / many + 1e-6).Root, off, Total( Each( v => v[0] * v[0], off ) ) );
+					where[i] = Each( v => v[0] / (v[1] / many + Plan.NormFloor).Root, off, Total( Each( v => v[0] * v[0], off ) ) );
 					break;
 				case Op.Softmax:
 					var best = Total( from[0] );
@@ -174,7 +175,7 @@ sealed class GpuPlan
 			// Going back, no two of them can say how wrong the same number was at once, unless they're done together
 			while ( before.Any( y => levels[y.Id] == levels[x.Id] && y.From.Any( a => x.From.Any( b => a.Meets( b ) && (a != b || x.Each is null || y.Each is null || x.Size != y.Size) ) ) ) ) levels[x.Id]++;
 		}
-		Run[][] all = Things.Where( x => !x.IsRow || x.IsLayer ).GroupBy( x => (x.Turn, Level: levels[x.Id], x.Each is null ? -x.Id - 1 : x.Size) ).Select( g => new Run( g.Key.Turn, g.Key.Level, g.ToArray() ) )
+		Run[][] all = Things.Where( x => !x.IsRow || x.IsLayer ).GroupBy( x => (x.Turn, Level: levels[x.Id], x.Each is null ? -x.Id - 1 : x.Size) ).Select( g => new Run( g.Key.Level, g.ToArray() ) )
 			.GroupBy( r => r.Turn ).OrderBy( g => g.Key ).Select( g => g.OrderBy( r => r.Level ).ToArray() ).ToArray();
 
 		Parts = Enumerable.Range( 0, 3 ).Select( p => all.Where( r => r[0].Turn / Part == p ).ToArray() ).ToArray();

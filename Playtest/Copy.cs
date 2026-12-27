@@ -28,6 +28,9 @@ sealed partial class Copy
 	static readonly string[] separate = ["forward", "backward", "left", "right", "menu", "chat", "voice", "view"];
 	static readonly string[] onTheMove = ["jump", "run", "duck", "walk", "sprint", "crouch"];
 
+	/// <summary>The buttons that s&box's player controller reads, and the key for each.</summary>
+	static readonly (string Name, string Key)[] controllers = [("Jump", "space"), ("Run", "shift"), ("Duck", "ctrl"), ("Use", "e")];
+
 	[GeneratedRegex( @"(?<![\w.])(?:(?:global::)?Sandbox\.)?Input\.(Down|Pressed|Released|SetAction|Clear|ReleaseActions?|ClearActions)(?=\s*\()" )]
 	private static partial Regex ReadsButton();
 	[GeneratedRegex( @"(?<![\w.])(?:(?:global::)?Sandbox\.)?Input\.Keyboard\.(Down|Pressed|Released)(?=\s*\()" )]
@@ -99,7 +102,11 @@ sealed partial class Copy
 				if ( !wanted.Contains( file ) && (file.EndsWith( ".cs" ) || file.EndsWith( ".razor" ) || file.EndsWith( ".scene" )) ) File.Delete( file );
 
 		foreach ( var name in used.Where( n => !separate.Contains( n.ToLowerInvariant() ) ).OrderBy( n => n ) )
-			Buttons.Add( new Button { Name = name, Key = name.StartsWith( "key:" ) ? name[4..] : known.GetValueOrDefault( name ), Hold = held.Contains( name ) || onTheMove.Skip( 1 ).Contains( name.ToLowerInvariant() ), WhileMoving = onTheMove.Contains( name.ToLowerInvariant() ) } );
+		{
+			// All of them but jumping are held for as long as they're wanted
+			var moving = onTheMove.Contains( name.ToLowerInvariant() );
+			Buttons.Add( new Button { Name = name, Key = name.StartsWith( "key:" ) ? name[4..] : known.GetValueOrDefault( name ), Hold = held.Contains( name ) || (moving && !name.Equals( "jump", StringComparison.OrdinalIgnoreCase )), WhileMoving = moving } );
+		}
 
 		void Read( string code, string file )
 		{
@@ -130,7 +137,7 @@ sealed partial class Copy
 
 		void UsesController()
 		{
-			foreach ( var name in new[] { "Jump", "Run", "Duck", "Use" } ) used.Add( name );
+			foreach ( var (name, _) in controllers ) used.Add( name );
 			held.Add( "Use" );
 		}
 	}
@@ -138,7 +145,7 @@ sealed partial class Copy
 	/// <summary>The game's own list of buttons, and the key for each.</summary>
 	static Dictionary<string, string> Actions( string config )
 	{
-		var all = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase ) { ["Jump"] = "space", ["Run"] = "shift", ["Duck"] = "ctrl", ["Use"] = "e" };
+		var all = controllers.ToDictionary( c => c.Name, c => c.Key, StringComparer.OrdinalIgnoreCase );
 		if ( File.Exists( config ) && JsonNode.Parse( File.ReadAllText( config ) )?["Actions"] is JsonArray names )
 			foreach ( var a in names )
 				if ( (string)a["Name"] is { Length: > 2 } name ) all[name] = (string)a["KeyboardCode"];

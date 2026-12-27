@@ -30,8 +30,8 @@ struct AddOff : IChange { public static V To( V now, V x, V middle, V by ) => no
 struct AddOffSquared : IChange { public static V To( V now, V x, V middle, V by ) => Vector.FusedMultiplyAdd( x - middle, x - middle, now ); }
 
 /// <summary>Running averages of the gradient and of its square, for Adam.</summary>
-struct Fade9 : IChange { public static V To( V now, V g, V b, V clip ) => now * 0.9f + g * clip * 0.1f; }
-struct Fade999 : IChange { public static V To( V now, V g, V b, V clip ) => now * 0.999f + g * clip * (g * clip) * 0.001f; }
+struct Fade9 : IChange { public static V To( V now, V g, V b, V clip ) => now * Network.Stays + g * clip * Network.New; }
+struct Fade999 : IChange { public static V To( V now, V g, V b, V clip ) => now * Network.SquareStays + g * clip * (g * clip) * Network.SquareNew; }
 
 /// <summary>e to some power up to 80, good to about a part in ten million. The one in .NET goes by way of 64-bit numbers, which takes several times as long.</summary>
 struct Exp : IChange

@@ -11,7 +11,7 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 - Allow device-side experiments to sample a rival after observing its scores. Use separate random streams for the two roles in paired simulations.
 - Support study-specific additions to the card policy gradient. A build without the optional partial method emits no extra call.
 
-- Learn from the final partial minibatch in `Ppo.Study` on the CPU and GPU. A previously discarded tail now contributes an optimizer step.
+- Learn from the final partial minibatch in `Ppo.Study` on the CPU and GPU.
 - Size fragment study GPU buffers for the requested batch with a safe tile of complete stretches. Dispose the worker crew on initialization failure.
 - During masked training skip parameter derivatives for wholly frozen layers. Retain propagation to earlier trainable layers, gradient diagnostics and the exact protected optimizer state.
 

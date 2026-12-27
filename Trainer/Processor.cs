@@ -38,7 +38,7 @@ sealed class Processor : Maths
 			var tape = new Network.Tape( policy, most );
 			return new Worker { Policy = tape, Value = new Network.Tape( value, most, remembers > 0 ? tape.Mind : tape.Input ) };
 		} ).ToArray();
-		nets = [(policy, team.Select( k => k.Policy ).ToArray(), 1f), (value, team.Select( k => k.Value ).ToArray(), 2f)];
+		nets = [(policy, team.Select( k => k.Policy ).ToArray(), 1f), (value, team.Select( k => k.Value ).ToArray(), Network.JudgePace)];
 		(int, int)[] Each( Func<Network, int> parts ) => nets.SelectMany( ( n, i ) => Enumerable.Range( 0, parts( n.Net ) ).Select( part => (i, part) ) ).ToArray();
 		(slices, packs) = (Each( n => n.Slices ), Each( n => n.Packs ));
 		lengths = new double[slices.Length];
@@ -112,7 +112,7 @@ sealed class Processor : Maths
 		var whole = new double[nets.Length];
 		for ( var n = 0; n < slices.Length; n++ ) whole[slices[n].Net] += lengths[n];
 		foreach ( var n in nets ) n.Net.BeginStep();
-		crew.Run( slices.Length, ( _, n ) => nets[slices[n].Net].Net.StepSlice( used[slices[n].Net][0], slices[n].Slice, rate * nets[slices[n].Net].Pace, whole[slices[n].Net], 0.5f ) );
+		crew.Run( slices.Length, ( _, n ) => nets[slices[n].Net].Net.StepSlice( used[slices[n].Net][0], slices[n].Slice, rate * nets[slices[n].Net].Pace, whole[slices[n].Net], Network.LongestGradient ) );
 		crew.Run( packs.Length, ( _, n ) => nets[packs[n].Net].Net.Pack( packs[n].Slice ) );
 	}
 

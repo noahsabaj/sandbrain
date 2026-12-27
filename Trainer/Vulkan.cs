@@ -16,7 +16,6 @@ sealed unsafe class Vulkan : Gpu
 	readonly int[] kinds;
 	readonly bool tensor;
 
-
 	// --- Calling it. Everything it takes is a whole number or somewhere in memory, so one way of calling does for all of it ---
 
 	nint Function( string name )
@@ -61,7 +60,7 @@ sealed unsafe class Vulkan : Gpu
 	nint Text( string s )
 	{
 		var to = Room( s.Length + 1 );
-		for ( var i = 0; i < s.Length; i++ ) ((byte*)to)[i] = (byte)s[i];
+		System.Text.Encoding.ASCII.GetBytes( s, new Span<byte>( (void*)to, s.Length ) );
 		return to;
 	}
 	nint Of( params object[] fields )
@@ -110,7 +109,7 @@ sealed unsafe class Vulkan : Gpu
 		Do( "vkEnumerateDeviceExtensionProperties", card, 0, (nint)(&n), names );
 		var has = Enumerable.Range( 0, n ).Select( i => Marshal.PtrToStringUTF8( names + i * 260 ) ).ToHashSet();
 		var extras = new[] { "VK_KHR_cooperative_matrix", "VK_NV_cooperative_matrix2" };
-		if ( !(tensor = extras.All( has.Contains ) && Environment.GetEnvironmentVariable( "SANDBRAIN_PLAIN" ) != "1") ) extras = [];
+		if ( !(tensor = extras.All( has.Contains ) && !Matrix.Plain) ) extras = [];
 
 		// Turn on everything it can do, apart from checking every read, which is slow. That's Vulkan 1.1, 1.2 and 1.3, tensor cores, and the rest
 		nint can = 0;
@@ -160,12 +159,10 @@ sealed unsafe class Vulkan : Gpu
 
 	// --- Memory ---
 
-	readonly HashSet<Memory> memories = new();
-
 	/// <param name="wants">What sort of memory, best first. 1 is on the card, 2 can be seen from here, 4 without having to say so, and 8 is quick to read from here.</param>
 	Memory New( long bytes, params int[] wants )
 	{
-		bytes = Math.Max( 1, (bytes + Block - 1) / Block ) * Block;
+		bytes = Blocks( bytes );
 		var buffer = Make( "vkCreateBuffer", device, Of( 12, 0L, 0, bytes, 0x20022, 0, 0, 0L ) );
 		var needs = stackalloc long[3];
 		Tell( "vkGetBufferMemoryRequirements", device, buffer, (nint)needs );
@@ -197,10 +194,8 @@ sealed unsafe class Vulkan : Gpu
 	}
 	public override Memory There( long bytes ) => New( bytes, 7, 6 );
 	public override Memory Back( long bytes ) => New( bytes, 14, 6 );
-	public override void Free( Memory m )
+	protected override void Release( Memory m )
 	{
-		Wait();
-		if ( !memories.Remove( m ) ) return;
 		Tell( "vkDestroyBuffer", device, m.Buffer );
 		Tell( "vkFreeMemory", device, m.Kept );
 	}

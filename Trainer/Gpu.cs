@@ -34,7 +34,17 @@ abstract unsafe class Gpu : IDisposable
 	public abstract Memory Card( long bytes );
 	public abstract Memory There( long bytes );
 	public abstract Memory Back( long bytes );
-	public abstract void Free( Memory m );
+	protected readonly HashSet<Memory> memories = new();
+
+	public void Free( Memory m )
+	{
+		Wait();
+		if ( memories.Remove( m ) ) Release( m );
+	}
+	protected abstract void Release( Memory m );
+
+	/// <summary>How much is taken for this many bytes: whole blocks, and at least one.</summary>
+	protected static long Blocks( long bytes ) => Math.Max( 1, (bytes + Block - 1) / Block ) * Block;
 
 	/// <summary>Things for it to do. Whatever isn't kept apart by a Wait can happen at the same time.</summary>
 	public abstract class List

@@ -12,7 +12,7 @@ namespace Sandbrain;
 public static class Brains
 {
 	/// <summary>Where they are: as it's called in the project, or in small letters, because that's what publishing makes of all names.</summary>
-	const string Folder = "Sandbrain/Brains";
+	const string Folder = Protocol.Brains;
 	static (string Folder, string[] Files) Here()
 	{
 		foreach ( var folder in new[] { Folder.ToLowerInvariant(), Folder } )

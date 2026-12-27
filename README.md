@@ -3,7 +3,7 @@
 Neural networks for [s&box](https://sbox.game) games, in plain C# with nothing to install.
 
 - **Playtesters.** Point it at your game and get a report of what's broken, where people get stuck and
-  what nobody ever finds. There's nothing to add to your game first.
+  what nobody ever finds.
 - **Opponents.** The same trained players work as bots inside the game.
 
 **Players learn in your real game.** There's no copy of the rules to write and nothing to keep in step
@@ -232,10 +232,8 @@ during practice and brought back afterwards.
 
 ## If the real game isn't fast enough
 
-Real games are slower to learn from than bare rules. On an M5 Pro, twelve games at once with `frame=0.1` make 185,000
-decisions a second in a hide and seek where everybody has eyes, ears and a memory, and 860,000 where the senses
-are simpler. That's 10 to 50 million a minute. Simple skills take minutes and hard ones can take hours. If your game
-is slower than that, or needs billions of decisions, you can still write the rules by themselves, and
+Real games are slower to learn from than bare rules. Simple skills take minutes and hard ones can take hours. If your game
+is too slow for that, or needs billions of decisions, you can still write the rules by themselves, and
 `Ppo.Run` will play that instead at more than a million a second. A game is one method, which does what everybody chose and
 shows them what comes of it:
 
@@ -300,13 +298,13 @@ It's a shell script, so on Windows run it from Git Bash or WSL.
 
 `Plastic.Programmed` gives each feedback value a learned write gate and a way to change the weights applied to the current features. All channels can update at every call. They start with the same bias. A bias of zero does not guarantee that they develop different time scales. Test the trained network before relying on that behavior.
 
-For state-dependent writes, use `Plastic.Programmed(inputs, first, second, memory, outputs, lean: 0f, recurrent: true)`. Each old state value multiplies a bounded projection of the current features. The gate and candidate layers read these products along with the usual inputs. The projection shares its weights with the readout. The extra cost is `2 × memory²` parameters. `Ppo.GrowFeedback` can add this path to an existing modulated policy. All new connections into its original gates and candidates start at zero. Growth rejects configurations that would remove a learned path.
+For state-dependent writes, use `Plastic.Programmed(inputs, first, second, memory, outputs, lean: 0f, recurrent: true)`. Each old state value multiplies a bounded projection of the current features. The gate and candidate layers read these products along with the usual inputs. The projection shares its weights with the readout. The extra cost is `2 × memory²` parameters.
 
 For parameter editing on the GPU, call `GpuMaths.RestrictPolicy(open)` once before learning. Use the same order as `ForGame().GetParameters()`. True means trainable. False excludes the entry from the gradient norm and protects the parameter and both Adam moments exactly. The step counter still advances for the network as a whole. The value network learns as usual. This setting belongs to the current training session, so reapply the mask after a restart.
 
 `Attention.Read` has no recurrent activations. Supply one current observation and a list of earlier observations with one recency feature per entry. A shared layer encodes each old record as a key and a value. The query comes from the current observation. The caller owns the record buffer and must clear it between independent games.
 
-`Ppo.GrowFeedback` takes a full checkpoint and a compatible larger feedback plan. It transfers controls, the value network, input scaling and matching optimizer state. A modulated readout can grow from an ordinary feedback readout. The optional logit row map can initialize one joint action from the product of existing independent choices. Only one-to-one copies keep their original optimizer moments. Validate the probabilities before continuing training.
+`Ppo.GrowFeedback` takes a full checkpoint and a compatible larger feedback plan. It transfers controls, the value network, input scaling and matching optimizer state. A modulated readout can grow from an ordinary feedback readout. The optional logit row map can initialize one joint action from the product of existing independent choices. Only one-to-one copies keep their original optimizer moments. Validate the probabilities before continuing training. It can also add the state-dependent write path to an existing modulated policy, with all new connections into the original gates and candidates starting at zero. It rejects configurations that would remove a learned path.
 
 `Plastic.Gate` writes a conditional correction into an independent last layer. Supply a projection of its existing features or the concatenation of the scaled input and those features, an intercept and one change per output. The new projection is passed through a sigmoid and multiplied by that direction. The original actor is unchanged. Keep a separate training checkpoint and verify the packaged result against fresh games.
 
@@ -402,13 +400,11 @@ Programs built with the trainer use 256-bit fused multiply-add on supported x86 
 
 ### Evaluating imagined moves
 
-An optional `FutureValue` scores the change predicted for each candidate action. Ordinary
-`Lookahead` players keep their decision rule and skip recording trajectories. The runtime
+An optional `FutureValue` scores the change predicted for each candidate action. The runtime
 shares the first simultaneous opponent draw across candidates, reuses an accepted proposal
 and skips inactive input columns in compatible networks.
 
-The [native fitting tools](Native/README.md) batch these computations on CPU. Their current
-archive adapter targets Duel. Training a scorer does not replace a deployed controller.
+The [native fitting tools](Native/README.md) batch these computations on CPU.
 
 ## Tests
 

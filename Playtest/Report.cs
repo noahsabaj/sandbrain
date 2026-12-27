@@ -11,8 +11,6 @@ namespace Sandbrain;
 /// <summary>Puts together what every play found, and says what's worth looking into.</summary>
 sealed partial class Report
 {
-	const float Cell = 32f;
-
 	/// <summary>Somewhere to stand, as every game together knows it.</summary>
 	sealed class Spot
 	{
@@ -40,7 +38,7 @@ sealed partial class Report
 	readonly Dictionary<string, Map> maps = new();
 	readonly List<PlaySent> plays = new();
 	readonly HashSet<string> couldBe = new(), seen = new();
-	readonly List<(Problem Problem, int Play)> problems = new();
+	readonly List<Problem> problems = new();
 	readonly Dictionary<string, (int Count, string Title, string Message, string[] Frames)> errors = new();
 	PlaceSent place;
 	double played;
@@ -51,7 +49,8 @@ sealed partial class Report
 	/// <summary>Other scenes that players have found a way to.</summary>
 	public IEnumerable<string> LedTo => plays.SelectMany( p => p.Happened.Keys ).Where( h => h.StartsWith( PlaySent.WentTo ) ).Select( h => h[PlaySent.WentTo.Length..] ).Distinct();
 	public bool Started => place is not null || plays.Count > 0;
-	public string Progress => $"{plays.Count} plays, {played / 3600:0.0} hours of game time. Been to {Share( spots.Values.Count( s => s.Visits > 0 ), spots.Count )} of the floor, seen {plays.SelectMany( p => p.Happened.Keys ).Distinct().Count()} things happen, {problems.Count} got stuck or fell out";
+	int Visited => spots.Values.Count( s => s.Visits > 0 );
+	public string Progress => $"{plays.Count} plays, {played / 3600:0.0} hours of game time. Been to {Share( Visited, spots.Count )} of the floor, seen {plays.SelectMany( p => p.Happened.Keys ).Distinct().Count()} things happen, {problems.Count} got stuck or fell out";
 
 	static string Share( double part, double whole ) => whole == 0 ? "none" : part >= whole ? "all" : $"{Math.Clamp( part / whole * 100, part > 0 ? 1 : 0, 99 ):0}%";
 
@@ -104,9 +103,9 @@ sealed partial class Report
 	public bool Collect( string post )
 	{
 		var any = false;
-		foreach ( var file in Directory.EnumerateFiles( post, "place_*.bin" ).ToArray() )
+		foreach ( var file in Directory.EnumerateFiles( post, $"{Mail.Place}_*.bin" ).ToArray() )
 			if ( Read<PlaceSent>( file ) is { } p ) place ??= p;
-		foreach ( var file in Directory.EnumerateFiles( post, "play_*.bin" ).OrderBy( f => int.Parse( Path.GetFileNameWithoutExtension( f ).Split( '_' )[2] ) ).ToArray() )
+		foreach ( var file in Directory.EnumerateFiles( post, $"{Mail.Play}_*.bin" ).OrderBy( f => int.Parse( Path.GetFileNameWithoutExtension( f ).Split( '_' )[2] ) ).ToArray() )
 			if ( Read<PlaySent>( file ) is { } p ) { Add( p, Path.GetFileName( file ).Split( '_' )[1] ); any = true; }
 		return any;
 	}
@@ -121,13 +120,14 @@ sealed partial class Report
 		couldBe.UnionWith( p.CouldBe );
 		seen.UnionWith( p.Began );
 		seen.UnionWith( p.Happened.Keys );
-		foreach ( var problem in p.Problems ) problems.Add( (problem, plays.Count) );
+		problems.AddRange( p.Problems );
 
 		if ( p.NewMap || !maps.ContainsKey( game ) ) maps[game] = new Map();
 		var map = maps[game];
 		foreach ( var s in p.Spots )
 		{
-			var key = ((int)MathF.Floor( s.At[0] / Cell ), (int)MathF.Floor( s.At[1] / Cell ), (int)MathF.Round( s.At[2] / 24f ));
+			var (x, y) = Grid.Column( s.At[0], s.At[1] );
+			var key = (x, y, (int)MathF.Round( s.At[2] / 24f ));
 			if ( !spots.TryGetValue( key, out var spot ) ) spots[key] = spot = new Spot { At = s.At };
 			map.Spots.Add( spot );
 			map.Ways.Add( s.Ways );
@@ -188,19 +188,7 @@ sealed partial class Report
 
 	/// <summary>Spots that touch each other, in groups, biggest first.</summary>
 	static List<List<int[]>> Together( IEnumerable<int[]> all )
-	{
-		static (int X, int Y) Column( int[] at ) => ((int)MathF.Floor( at[0] / Cell ), (int)MathF.Floor( at[1] / Cell ));
-		var left = all.ToHashSet();
-		var columns = left.ToLookup( Column );
-		var groups = new List<List<int[]>>();
-		while ( left.Count > 0 )
-		{
-			var group = Spread( left.First(), p => Enumerable.Range( 0, 9 ).SelectMany( n => columns[(Column( p ).X + n % 3 - 1, Column( p ).Y + n / 3 - 1)] ).Where( s => Math.Abs( s[2] - p[2] ) < 50 ) );
-			left.ExceptWith( group );
-			groups.Add( group.ToList() );
-		}
-		return groups.OrderByDescending( g => g.Count ).ToList();
-	}
+		=> Grid.Pieces( all.ToArray(), p => (p[0], p[1], p[2]) ).OrderByDescending( g => g.Count ).ToList();
 
 	static float[] Middle( IEnumerable<int[]> all )
 	{
@@ -227,7 +215,7 @@ sealed partial class Report
 	static float[] Real( int[] at ) => at.Select( x => (float)x ).ToArray();
 	static (string What, string Is) Split( string fact ) => (fact[..fact.IndexOf( " = " )], fact[(fact.IndexOf( " = " ) + 3)..]);
 	static string Times( int n ) => n == 1 ? "once" : n == 2 ? "twice" : $"{n:N0} times";
-	static string Size( int cells ) => $"{cells * Cell * Cell / 1550f:0} m²";
+	static string Size( int cells ) => $"{cells * Grid.Cell * Grid.Cell / 1550f:0} m²";
 
 	List<Finding> Findings()
 	{
@@ -235,7 +223,7 @@ sealed partial class Report
 		foreach ( var e in errors.Values.OrderByDescending( e => e.Count ) )
 			all.Add( new( "Broken", e.Title, $"{e.Message} The game's code went wrong here at least {Times( e.Count )}.", null, null, e.Frames ) );
 
-		if ( plays.Count > 0 && spots.Values.Count( s => s.Visits > 0 ) < 4 )
+		if ( plays.Count > 0 && Visited < 4 )
 			all.Add( new( "Broken", $"The player hardly moved in any play", $"The object it took for the player is \"{place?.Player}\". If that's wrong, say which it is with player=<name>, and take no notice of the rest of this.", null, null, [] ) );
 
 		var explain = new Dictionary<string, string>
@@ -245,22 +233,22 @@ sealed partial class Report
 			[Faults.Fell] = "The player went on falling and the game never brought them back.",
 			[Faults.Nobody] = "Nobody could find who the player is. Say which object it is with player=<name>."
 		};
-		foreach ( var kind in problems.GroupBy( p => p.Problem.Kind ) )
+		foreach ( var kind in problems.GroupBy( p => p.Kind ) )
 		{
 			var left = kind.ToList();
 			while ( left.Count > 0 )
 			{
-				var first = left[0].Problem;
+				var first = left[0];
 				// Losing the controls has to do with what had just happened, and not with where they were standing
 				var news = kind.Key == Faults.Nothing ? first.State.Where( f => !place_start( f ) ).ToHashSet() : [];
-				var alike = left.Where( p => first.Where is null || news.Overlaps( p.Problem.State ) || (p.Problem.Where is { } w && Close( w, first.Where, 130, 130 )) ).ToList();
+				var alike = left.Where( p => first.Where is null || news.Overlaps( p.State ) || (p.Where is { } w && Close( w, first.Where, 130, 130 )) ).ToList();
 				left = left.Except( alike ).ToList();
 				if ( first.Where is not null )
-					first = alike.MaxBy( a => alike.Count( b => a.Problem.Where is { } p && b.Problem.Where is { } q && Close( p, q, 60, 130 ) ) ).Problem;
-				var always = alike.Select( a => a.Problem.State.AsEnumerable() ).Aggregate( ( a, b ) => a.Intersect( b ) ).Where( f => !place_start( f ) ).Take( 8 ).ToArray();
+					first = alike.MaxBy( a => alike.Count( b => a.Where is { } p && b.Where is { } q && Close( p, q, 60, 130 ) ) );
+				var always = alike.Select( a => a.State.AsEnumerable() ).Aggregate( ( a, b ) => a.Intersect( b ) ).Where( f => !place_start( f ) ).Take( 8 ).ToArray();
 				all.Add( new( "Broken", first.Where is null ? kind.Key : $"{kind.Key} at {Near( first.Where )}",
-					$"{explain.GetValueOrDefault( kind.Key )} It happened in {alike.Count:N0} of {plays.Count:N0} plays, usually {alike.Select( a => a.Problem.Time ).Order().ElementAt( alike.Count / 2 ):0} seconds in.",
-					first.Where, alike.Take( 12 ).Select( a => a.Problem.Trail ).ToArray(), always.Length > 0 ? ["Each time:", .. always] : [] ) );
+					$"{explain.GetValueOrDefault( kind.Key )} It happened in {alike.Count:N0} of {plays.Count:N0} plays, usually {alike.Select( a => a.Time ).Order().ElementAt( alike.Count / 2 ):0} seconds in.",
+					first.Where, alike.Take( 12 ).Select( a => a.Trail ).ToArray(), always.Length > 0 ? ["Each time:", .. always] : [] ) );
 			}
 		}
 		bool place_start( string fact ) => plays.Count > 0 && plays.All( p => p.Began.Contains( fact ) );
@@ -314,14 +302,14 @@ sealed partial class Report
 		var data = JsonSerializer.Serialize( new
 		{
 			title, scene, minutes = Math.Round( minutes, 1 ), plays = plays.Count, hours = Math.Round( played / 3600, 1 ), start = place?.Start,
-			cell = Cell, findings, reached = reached.Select( x => new { what = x.What, share = Math.Round( x.Share, 4 ), usual = Math.Round( x.Usual ) } ),
+			cell = Grid.Cell, part = Share( Visited, spots.Count ), findings, reached = reached.Select( x => new { what = x.What, share = Math.Round( x.Share, 4 ), usual = Math.Round( x.Usual ) } ),
 			spots = spots.Values.Select( s => new[] { s.At[0], s.At[1], s.At[2], s.Visits, (int)MathF.Round( s.Seconds ), s.NoWayBack ? 1 : 0 } ),
 			closed = place?.ClosedOff ?? []
 		}, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase } );
 		File.WriteAllText( file, r.ReadToEnd().Replace( "/*DATA*/null", data ) );
 
 		var text = new StringBuilder();
-		text.AppendLine( $"{plays.Count:N0} plays, {played / 3600:0.0} hours of game time in {minutes:0.0} minutes. They reached {Share( spots.Values.Count( s => s.Visits > 0 ), spots.Count )} of the floor." );
+		text.AppendLine( $"{plays.Count:N0} plays, {played / 3600:0.0} hours of game time in {minutes:0.0} minutes. They reached {Share( Visited, spots.Count )} of the floor." );
 		foreach ( var group in findings.GroupBy( f => f.Level ) )
 		{
 			text.AppendLine().AppendLine( group.Key.ToUpper() );

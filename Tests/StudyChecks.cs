@@ -1,22 +1,22 @@
 using System;
 using System.Linq;
 using Sandbrain;
+using static Test;
 
 static class StudyChecks
 {
 	static void CheckInputs( Action<string, bool, string> check )
 	{
 		var random = new Random( 7813 );
-		float Number() => random.NextSingle() * 2 - 1;
 		System.Numerics.Vector4[] Vectors( int count ) => Enumerable.Range( 0, count )
-			.Select( _ => new System.Numerics.Vector4( Number(), Number(), Number(), Number() ) ).ToArray();
+			.Select( _ => new System.Numerics.Vector4( Signed( random ), Signed( random ), Signed( random ), Signed( random ) ) ).ToArray();
 		int cases = 0;
 		bool equal = true;
 		foreach ( int outputs in new[] { 16, 48, 640 } )
 		foreach ( int inputs in new[] { 1, 7, 16, 97, 194, 832 } )
 		{
 			var weights = Vectors( outputs / 4 * inputs );
-			var x = Enumerable.Range( 0, inputs ).Select( _ => Number() ).ToArray();
+			var x = Signed( random, inputs );
 			var a = Vectors( outputs / 4 ); var b = a.ToArray();
 			// Include partial rows and accumulated results from earlier pieces of a joined layer.
 			for ( int i = 0; i < 13; i++ )
@@ -51,7 +51,7 @@ static class StudyChecks
 			for ( int i = 0; i < 65; i++ )
 			{
 				float[] previous = brain.Remembered[8..];
-				for ( int k = 0; k < 15; k++ ) brain.Input[k] = rng.NextSingle() * 2 - 1;
+				for ( int k = 0; k < 15; k++ ) brain.Input[k] = Signed( rng );
 				brain.Input[15] = i % 8 == 0 ? 1 : 0;
 				brain.Think();
 				ok &= previous.SequenceEqual( brain.Remembered[8..] ) == (i % 8 != 0);
@@ -69,8 +69,8 @@ static class StudyChecks
 			Scores.Choose( solo.Think(), restored.Decides.Lengths, first, 1, new Random( 270 ) );
 			ok = before.SequenceEqual( brain.Remembered );
 			cases.Commit( 6, brain, second );
-			double diff = solo.Remembered.Zip( brain.Remembered, ( a, b ) => Math.Abs( a - b ) ).Max();
-			ok &= brain.OnItsMind.ToArray().Zip( solo.OnItsMind.ToArray(), ( a, b ) => Math.Abs( a - b ) ).Max() < 1e-5;
+			double diff = Apart( solo.Remembered, brain.Remembered );
+			ok &= Apart( brain.OnItsMind, solo.OnItsMind ) < 1e-5;
 			ok &= brain.ThoughtWith == restored && brain.Input.SequenceEqual( solo.Input );
 			check( "a rejected branch never writes live memory", ok && first.SequenceEqual( second ) && diff < 1e-5, $"maximum gap {diff:g2}" );
 		}
@@ -112,7 +112,7 @@ static class StudyChecks
 			}
 			return learner.Snapshot().GetParameters();
 		}
-		var delta = Fit( 1 ).Zip( Fit( 128 ), ( a, b ) => Math.Abs( a - b ) ).Max();
+		var delta = Apart( Fit( 1 ), Fit( 128 ) );
 		check( "replicating examples leaves a mean-loss update unchanged", delta < 1e-6, $"maximum gap {delta:g2}" );
 		var active = new BatchLearner( new NeuralNet( [2, 16, 3], 33 ), 8 );
 		static void Step( BatchLearner net, float scale )
@@ -157,18 +157,6 @@ static class StudyChecks
 		}
 	}
 
-	sealed class Segments( Dials game, ulong fresh ) : ICardWorld
-	{
-		public int Players => game.Players;
-		public int Apart => game.Apart;
-		public ulong Sees => game.Sees;
-		public ulong Afresh => fresh;
-		public ulong Chosen => game.Chosen;
-		public ulong Rewards => game.Rewards;
-		public ulong Ended => game.Ended;
-		public void Step( Gpu.List list ) => game.Step( list );
-	}
-
 	static void TestRollouts( Action<string, bool, string> check )
 	{
 		const int steps = 16, each = steps + 1;
@@ -177,11 +165,10 @@ static class StudyChecks
 		var frozen = new Ppo( kind, 22 ) { Stretch = steps };
 		using var full = training.OnCard( Dials.Many );
 		using var sampler = frozen.OnCard( Dials.Many, true );
-		Segments Make( Gpu device )
+		Dials Make( Gpu device )
 		{
-			var flags = device.Card( Dials.Many * 4 );
-			device.Send<float>( Enumerable.Range( 0, Dials.Many ).Select( i => (float)(i % 2) ).ToArray(), flags );
-			return new( new Dials( device ), flags.Address );
+			var flags = Flags( device, Dials.Many, i => i % 2 );
+			return new Dials( device ) { Afresh = flags.Address };
 		}
 		full.Continuation = .72f;
 		sampler.SaveContexts = true;
@@ -203,14 +190,14 @@ static class StudyChecks
 				var row = p * each + t;
 				delta = Math.Max( delta, Math.Abs( v[row] - predicted[row] ) );
 				if ( did[2 * row] != sample[2 * row] || did[2 * row + 1] != sample[2 * row + 1] ) mismatches++;
-				if ( (p + t + 1) % 5 != 0 ) continue;
-				var reward = did[2 * row] - .5 * did[2 * row + 1] + p % 3;
+				if ( !Dials.Ends( t + 1, p ) ) continue;
+				double reward = Dials.Reward( did[2 * row], did[2 * row + 1], p );
 				if ( p % 2 == 0 ) { reward += .72 * v[row + 1]; soft++; }
 				else hard++;
 				boundary = Math.Max( boundary, Math.Abs( reward - r[row] ) );
 			}
 		}
-		var gap = saved.Zip( memory, ( a, b ) => Math.Abs( a - b ) ).Max();
+		var gap = Apart( saved, memory );
 		check( "frozen and training rollouts agree", mismatches == 0 && delta < 1e-5 && gap < 1e-5 && sampler.logChances.Bytes == 0, $"controls {mismatches}, values {delta:g3}, memory {gap:g3}" );
 		check( "only continuing segments receive the next value", hard > 0 && soft > 0 && boundary < 1e-5, $"{soft} soft, {hard} hard, largest error {boundary:g4}" );
 		bool caught = false;
@@ -220,10 +207,24 @@ static class StudyChecks
 
 	static Ppo NewStudent( int steps ) => new( new Kind { Sees = [Dials.Seen], Decides = [3, 2], Hidden = [16] }, 8 ) { Stretch = steps };
 
+	// A buffer on the card with one number for each place
+	static Gpu.Memory Flags( Gpu gpu, int count, Func<int, float> at )
+	{
+		var flags = gpu.Card( count * 4L );
+		gpu.Send<float>( Enumerable.Range( 0, count ).Select( at ).ToArray(), flags );
+		return flags;
+	}
+
+	// Practise once, then learn from what was practised
+	static void Round( GpuMaths device, Dials game, int steps )
+	{
+		var (mean, sd, _) = device.Practise( game, steps, .9f );
+		device.Learn( device.RolloutPieces( Dials.Many, steps ), new Aim( mean, sd, .01f, .001f ) );
+	}
+
 	static Dials MaskSecond( Gpu gpu )
 	{
-		var flags = gpu.Card( Dials.Many * 8L );
-		gpu.Send<float>( Enumerable.Range( 0, Dials.Many * 2 ).Select( i => i < Dials.Many ? 1f : 0f ).ToArray(), flags );
+		var flags = Flags( gpu, Dials.Many * 2, i => i < Dials.Many ? 1f : 0f );
 		return new Dials( gpu ) { Enabled = flags.Address };
 	}
 
@@ -294,7 +295,7 @@ static class StudyChecks
 				left[2].Refresh( changed ); right[2].Refresh( changed );
 				ok &= previous.SequenceEqual( gpu.Fetch<float>( right[2].Carry.State ) );
 			}
-			gpu.Send<float>( Enumerable.Range( 0, apart * 9 ).Select( _ => rng.NextSingle() * 2 - 1 ).ToArray(), seen );
+			gpu.Send<float>( Enumerable.Range( 0, apart * 9 ).Select( _ => Signed( rng ) ).ToArray(), seen );
 			float[] Stops( int stride ) => Enumerable.Range( 0, apart ).Select( i => t == 0 || (t+i)%stride == 0 ? 1f : 0f ).ToArray();
 			gpu.Send<float>( Stops( 3 ), a ); gpu.Send<float>( Stops( 7 ), b );
 			left[1].DrawGroup = right[1].DrawGroup = t < 6 ? 1 : 2;
@@ -375,11 +376,7 @@ static class StudyChecks
 		device.RestrictPolicy( flags );
 		try { device.RestrictPolicy( flags ); } catch ( InvalidOperationException ) { duplicate = true; }
 		var game = new Dials( device.Card );
-		for ( int i = 0; i < 4; i++ )
-		{
-			var (mean, sd, _) = device.Practise( game, steps, .9f );
-			device.Learn( device.RolloutPieces( n, steps ), new Aim( mean, sd, .01f, .001f ) );
-		}
+		for ( int i = 0; i < 4; i++ ) Round( device, game, steps );
 		device.Finish();
 		var after = Parts();
 		int differences = 0, protectedChanges = 0;
@@ -414,8 +411,7 @@ static class StudyChecks
 				for ( int pass=0; pass<3;pass++ )
 				{
 					if(pass==2) learner.Peek = x=>slope=x[0];
-					var (mean,sd,_)=gpu.Practise( game,steps,.9f );
-					gpu.Learn( gpu.RolloutPieces( n,steps ), new Aim(mean,sd,.01f,.001f) );
+					Round( gpu,game,steps );
 				}
 				gpu.Finish();
 				var data=new[]{ learner.policy,learner.value }.SelectMany(net=>net.Pieces("").Take(3))
@@ -423,7 +419,7 @@ static class StudyChecks
 				return (data[0].Sum(x=>(double)x*x),data,slope);
 			}
 			var a=Run(false);var b=Run(true);
-			ok &= double.IsFinite(a.Loss) && a.Loss==b.Loss && a.Gradient.SequenceEqual(b.Gradient);
+			ok &= double.IsFinite(a.Loss) && a.Gradient.SequenceEqual(b.Gradient);
 			for(int i=0;i<a.Data.Length;i++)
 			{
 				ok &= a.Data[i].SequenceEqual(b.Data[i]);
@@ -444,8 +440,7 @@ static class StudyChecks
 		using var device = student.OnCard( n );
 		bool early = false, duplicate = false;
 		try { device.BalanceAvailability( 3, .1f ); } catch ( InvalidOperationException ) { early = true; }
-		var flags = device.Card.Card( n * 8L );
-		device.Card.Send<float>( Enumerable.Range( 0, 2 * n ).Select( i => i < n || i % 4 == 0 ? 1f : 0f ).ToArray(), flags );
+		var flags = Flags( device.Card, 2 * n, i => i < n || i % 4 == 0 ? 1f : 0f );
 		var game = new Dials( device.Card ) { Enabled = flags.Address };
 		device.Practise( game, steps, .9f );
 		var data = device.BalanceAvailability( 3, .1f );

@@ -11,3 +11,5 @@ git hook run pre-commit
 ```
 
 The explicit install target sets this repository’s local hooks path to the native executable directory under the common Git directory. It replaces the previous local path and covers linked worktrees. Reinstall after editing the checker, moving the repository or creating a new clone. The Git setting and compiled binary stay local. Normal builds leave hooks alone.
+
+Another repository uses the same checker without a copy of it: its hook builds `Build/` from a s&brain checkout and runs the result.

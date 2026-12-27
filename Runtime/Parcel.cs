@@ -61,9 +61,12 @@ public sealed class Parcel : IDisposable
 		if ( bytes == 0 ) return;
 		if ( room.Length < bytes ) room = new byte[bytes];
 		if ( to is null && from.Read( room, 0, bytes ) < bytes ) throw new EndOfStreamException();
-		if ( to is not null ) Buffer.BlockCopy( x, 0, room, 0, bytes );
-		if ( to is not null ) to.Write( room, 0, bytes );
-		else Buffer.BlockCopy( room, 0, x, 0, bytes );
+		if ( to is null ) Buffer.BlockCopy( room, 0, x, 0, bytes );
+		else
+		{
+			Buffer.BlockCopy( x, 0, room, 0, bytes );
+			to.Write( room, 0, bytes );
+		}
 	}
 
 	/// <summary>The same in 16 bits each, which is half the room and as fine as anybody's senses need to be. If any of them is too big for that, they go in full.</summary>

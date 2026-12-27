@@ -31,7 +31,7 @@ internal sealed class Explorer( Play p )
 			case Do.GoLeft: p.Moving = Rotation.FromYaw( 90f ) * ahead; break;
 			case Do.GoRight: p.Moving = Rotation.FromYaw( -90f ) * ahead; break;
 			case Do.GoBack: p.Moving = -ahead; break;
-			case Do.Wander: p.Head( Rotation.FromYaw( Game.Random.Float( 360f ) ).Forward ); break;
+			case Do.Wander: p.Head( Play.AnyWay ); break;
 			case Do.LookAbout: p.Facing = new Angles( Game.Random.Float( -40f, 50f ), p.Facing.yaw + Game.Random.Float( -120f, 120f ), 0f ); break;
 			case Do.Flee when enemy is not null: p.Head( (p.Position - enemy.Position).WithZ( 0f ).Normal ); p.Running = true; break;
 			case Do.Approach when enemy is not null: p.Head( (enemy.Position - p.Position).WithZ( 0f ).Normal ); break;

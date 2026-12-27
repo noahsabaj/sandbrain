@@ -1,8 +1,50 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Sandbrain;
 
 // What the playtest program and the games it starts say to each other. Both of them have this file
+
+/// <summary>The files they leave for each other, beside those in <see cref="Protocol"/>.</summary>
+internal static class Mail
+{
+	/// <summary>What's wanted: <see cref="TesterSettings"/>.</summary>
+	public const string Settings = "playtest.json";
+
+	/// <summary>A <see cref="PlaceSent"/> and a <see cref="PlaySent"/>, at the start of each file's name.</summary>
+	public const string Place = "place", Play = "play";
+}
+
+/// <summary>The floor is looked at a square at a time.</summary>
+internal static class Grid
+{
+	public const float Cell = 32f;
+
+	/// <summary>Which square something is over.</summary>
+	public static (int X, int Y) Column( float x, float y ) => ((int)MathF.Floor( x / Cell ), (int)MathF.Floor( y / Cell ));
+
+	/// <summary>Places that touch each other, in groups: they're in the same square or the next one, and at about the same height.</summary>
+	public static List<List<T>> Pieces<T>( IReadOnlyList<T> all, Func<T, (float X, float Y, float Z)> at )
+	{
+		var columns = all.ToLookup( p => Column( at( p ).X, at( p ).Y ) );
+		var (seen, pieces) = (new HashSet<T>(), new List<List<T>>());
+		foreach ( var start in all )
+		{
+			if ( !seen.Add( start ) ) continue;
+			var piece = new List<T> { start };
+			for ( var n = 0; n < piece.Count; n++ )
+			{
+				var (x, y, z) = at( piece[n] );
+				var (column, row) = Column( x, y );
+				for ( var i = 0; i < 9; i++ )
+					piece.AddRange( columns[(column + i % 3 - 1, row + i / 3 - 1)].Where( p => MathF.Abs( at( p ).Z - z ) < 50f && seen.Add( p ) ) );
+			}
+			pieces.Add( piece );
+		}
+		return pieces;
+	}
+}
 
 /// <summary>What the playtest program found out by reading the game's code, and what it was asked for.</summary>
 internal sealed class TesterSettings
@@ -62,9 +104,8 @@ internal sealed class PlaySent
 	public List<Problem> Problems { get; set; }
 	public Dictionary<string, float> Happened { get; set; }
 
-	/// <summary>What was already so when it started, how often the player fell a long way, and the spot they finished in.</summary>
+	/// <summary>What was already so when it started, and the spot the player finished in.</summary>
 	public string[] Began { get; set; }
-	public int Falls { get; set; }
 	public int Finish { get; set; }
 
 	/// <summary>Each spot they went to and how long they were there, and each they've set out for without getting there and how often.</summary>

@@ -62,20 +62,15 @@ public sealed class BatchLearner
 
 	/// <summary>Keep the exact weights with Adam's moments and step count. A regular Snapshot is enough for inference.</summary>
 	public byte[] Keep() => Snapshot().Save( new Label { Name = "Batch learner" }, true,
-		Net.Pieces( "batch" ).Skip( 1 ).Select( x => (x.Item1, new[] { x.Item2.Length }, x.Item2) ) );
+		Network.Flat( Net.Pieces( "batch" ).Skip( 1 ) ) );
 
 	/// <summary>Start with a fresh workspace of the requested capacity and continue from a completed optimizer step.</summary>
 	public static BatchLearner Resume( byte[] state, int capacity )
 	{
 		var parts = Package.Open( state );
 		var learner = new BatchLearner( NeuralNet.Load( parts ), capacity );
-		foreach ( var (name, buffer) in learner.Net.Pieces( "batch" ).Skip( 1 ) )
-		{
-			if ( !parts.Pieces.TryGetValue( name, out var saved ) || saved.All.Length != buffer.Length ||
-				saved.All.GetType() != buffer.GetType() || saved.Shape.Length != 1 )
-				throw new ArgumentException( "Expected a training checkpoint with " + name );
-			Array.Copy( saved.All, buffer, buffer.Length );
-		}
+		if ( Network.Restore( parts.Pieces, learner.Net.Pieces( "batch" ).Skip( 1 ) ) is { } missing )
+			throw new ArgumentException( "Expected a training checkpoint with " + missing );
 		return learner;
 	}
 

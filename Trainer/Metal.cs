@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
@@ -59,22 +60,20 @@ sealed unsafe class Metal : Gpu
 		}
 	}
 
-	readonly List<Memory> memories = new();
 	public override Memory Card( long bytes )
 	{
-		var buffer = Tell( device, "newBufferWithLength:options:", (nint)(bytes = Math.Max( 1, (bytes + Block - 1) / Block ) * Block), 1 << 8 );
+		var buffer = Tell( device, "newBufferWithLength:options:", (nint)(bytes = Blocks( bytes )), 1 << 8 );
 		if ( buffer == 0 ) throw Full( bytes );
 		Tell( near, "addAllocation:", buffer );
 		Tell( near, "commit" );
-		memories.Add( new( (ulong)Tell( buffer, "gpuAddress" ), Tell( buffer, "contents" ), bytes, buffer, 0 ) );
-		return memories[^1];
+		var made = new Memory( (ulong)Tell( buffer, "gpuAddress" ), Tell( buffer, "contents" ), bytes, buffer, 0 );
+		memories.Add( made );
+		return made;
 	}
 	public override Memory There( long bytes ) => Card( bytes );
 	public override Memory Back( long bytes ) => Card( bytes );
-	public override void Free( Memory m )
+	protected override void Release( Memory m )
 	{
-		Wait();
-		if ( !memories.Remove( m ) ) return;
 		Tell( near, "removeAllocation:", m.Buffer );
 		Tell( near, "commit" );
 		Tell( m.Buffer, "release" );

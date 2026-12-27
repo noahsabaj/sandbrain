@@ -16,7 +16,6 @@ Playtest/Faulty/**/*.csproj
 .vs/
 .vscode/
 Properties/
-*launchSettings.json
 *.sln
 *.slnx
 *idea

@@ -15,6 +15,7 @@ public sealed class Striker : LearnedPlayer
 
 	int run;
 	float sinceKick, lastGap;
+	bool ReadyToKick => sinceKick > 0.5f;
 
 	// Stand still or run in one of eight directions, and kick or don't
 	public override Parts Choices => [("run", 9), ("kick", 2)];
@@ -30,7 +31,7 @@ public sealed class Striker : LearnedPlayer
 		see.Add( "ball", Turned( ball.WorldPosition - WorldPosition ) );
 		see.Add( "ball", Turned( ball.WorldPosition - Pitch.WorldPosition ) );
 		see.Add( "ball", Turned( ball.Velocity ) );
-		see.Add( "ready to kick", sinceKick > 0.5f );
+		see.Add( "ready to kick", ReadyToKick );
 		foreach ( var ours in new[] { true, false } )
 		{
 			foreach ( var other in Pitch.Strikers )
@@ -46,7 +47,7 @@ public sealed class Striker : LearnedPlayer
 	{
 		run = chosen[0];
 		var towards = Pitch.Ball.WorldPosition - WorldPosition;
-		if ( chosen[1] == 1 && sinceKick > 0.5f && towards.Length < Size + Pitch.BallSize + 18f )
+		if ( chosen[1] == 1 && ReadyToKick && towards.Length < Size + Pitch.BallSize + 18f )
 		{
 			sinceKick = 0f;
 			Pitch.Ball.Velocity += towards.WithZ( 0f ).Normal * Kick + Vector3.Up * 60f;

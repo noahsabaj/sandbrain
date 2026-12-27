@@ -31,7 +31,7 @@ public sealed class Thinker
 		get => net;
 		set
 		{
-			if ( net is null || (net.Plan != value.Plan && $"{net.Plan}" != $"{value.Plan}") )
+			if ( net is null || !net.Plan.Same( value.Plan ) )
 			{
 				var plan = value.Plan;
 				var size = plan.Remembers;
@@ -170,7 +170,7 @@ public sealed class Thinker
 			case Op.Times: for ( var i = 0; i < length; i += 4 ) Put( Four( a, i ) * (b.Length == 1 ? new Float4( b[0] ) : Four( b, i )), row, at + i, length - i ); break;
 			case Op.Norm or Op.Unit:
 				var middle = s.Op == Op.Unit ? 0f : Fast.Sum( a ) / a.Length;
-				var size = 1e-6f;
+				var size = Plan.NormFloor;
 				foreach ( var x in a ) size += (x - middle) * (x - middle) / (s.Op == Op.Unit ? 1 : a.Length);
 				size = 1f / MathF.Sqrt( size );
 				for ( var i = 0; i < to.Length; i++ ) to[i] = (a[i] - middle) * size;

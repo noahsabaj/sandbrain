@@ -1,10 +1,16 @@
-// Native staged-tree duplicate checks for s&brain, ported from Duel Build/dupes.py.
+// Nothing is here twice. This finds whatever is, and git runs it before every commit, so that it stays that way. It looks at what git's index holds: what a commit would take.
+//
+// It looks for the same file in two places (from 100 characters up), the same piece of code (36 words and signs in a row, or 25 in a stylesheet), the same code with other names and
+// numbers in it (75 in a row), and the same sentence in texts and comments (17 words in a row). Spaces, line ends and comments make no difference to code.
+//
+// What's short gets copied the most, and all of that misses it. So it also looks for a small function that's in two files (from 12 words up, with 9 in 10 of them the same, whatever it
+// calls what it's given), the same names one after another (4), and the same message. There's no list of exceptions on purpose: if two places need something, it goes in one of them,
+// and the other one uses it. Other repositories build it from here, without a copy of it.
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <json-c/json.h>
 #include <algorithm>
 #include <array>
-#include <locale>
 #include <cstdio>
 #include <iostream>
 #include <sstream>
@@ -22,7 +28,6 @@
 #include <csignal>
 #include <cctype>
 #include <climits>
-#include <functional>
 #include <utility>
 #include <tuple>
 #include <string_view>

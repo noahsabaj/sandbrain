@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Sandbrain;
+using static Test;
 
 static class ThinkingChecks
 {
@@ -14,9 +15,7 @@ static class ThinkingChecks
         double worst=0;
         for(int i=0;i<logits.Length;i++)
         {
-            float old=logits[i],h=.002f;
-            logits[i]=old+h;float high=Metric(scratch);logits[i]=old-h;float low=Metric(scratch);
-            logits[i]=old;worst=Math.Max(worst,Math.Abs((high-low)/(2*h)-target[i]));
+            worst=Math.Max(worst,Math.Abs(Slope(logits,i,.002f,()=>Metric(scratch))-target[i]));
         }
         check("optimal stopping includes the cost and the chance of reaching each later decision",worst<.0001,$"worst error {worst:g3}");
 

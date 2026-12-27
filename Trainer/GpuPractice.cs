@@ -93,7 +93,7 @@ sealed partial class GpuMaths
 	/// <summary>Optional discounted continuation at a segment end if the episode itself is still live.
 	/// The boundary cuts the trace, but the last action can earn part of the next segment's initial value.</summary>
 	internal float Continuation { get; set; }
-	internal double Trace { get; set; } = .95;
+	internal double Trace { get; set; } = Ppo.Lambda;
 	/// <summary>Keep pre-decision recurrent states at stretch starts when collecting dynamics samples.</summary>
 	bool saveContexts;
 	internal bool SaveContexts
@@ -181,7 +181,7 @@ sealed partial class GpuMaths
 		{
 			See( list, world, step );
 			policy.Forward( list, players, 1 );
-			Judge( list, players );
+			value.Forward( list, players, 1 );
 
 			// Note how good it looked, and choose
 			list.Run( gpu.Program( ("note", played), 3, Tile, k => Everybody( k, players, ( p, _ ) => k.Store( k.Given( 1 ), p * each + k.Given( 2 ).As( "u32" ), k.Load( t, k.Given( 0 ), p * Tile ).As( "f32" ) ) ) ), (Gpu.Up( players ) / Tile, 1, 1), value.Row( value.Out ), values.Address, (ulong)step );
@@ -312,12 +312,18 @@ sealed partial class GpuMaths
 			world.Rewards, world.Ended, rewards.Address, ended.Address, (ulong)step );
 	}
 
+	/// <summary>The best of some scores, how likely each is next to that one, and what those add up to. Each one's chance is its share of that.</summary>
+	internal static (V Best, V[] Likely, V Total) Softmax( V[] scores )
+	{
+		var best = scores.Aggregate( ( a, b ) => a.Max( b ) );
+		var likely = scores.Select( s => (s - best).Exp ).ToArray();
+		return (best, likely, likely.Aggregate( ( a, b ) => a + b ));
+	}
+
 	/// <summary>One of a few, as likely as their scores say, and how likely that was.</summary>
 	internal static (V Which, V Chance) Pick( Kernel k, V[] scores, V luck )
 	{
-		var best = scores.Aggregate( ( a, b ) => a.Max( b ) );
-		var chances = scores.Select( s => (s - best).Exp ).ToArray();
-		var total = chances.Aggregate( ( a, b ) => a + b );
+		var (_, chances, total) = Softmax( scores );
 
 		// Go along until that much of all the chances has gone by
 		var (left, which, chance) = (luck * total, k.Const( "u32", 0 ), chances[0]);

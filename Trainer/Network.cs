@@ -44,8 +44,8 @@ public sealed unsafe class Network
 	{
 		var plan = net.Plan;
 		(Plan, kept, rows, remembers, recalled) = (plan, plan.Kept, plan.Rows, plan.Remembers, plan.Recalled);
-		var total = 0;
-		layers = plan.Layers.Select( s => new Layer( s.From, s.To, (total += (s.From + 1) * s.To) - (s.From + 1) * s.To ) ).ToArray();
+		var total = plan.Start( plan.Layers.Length );
+		layers = plan.Layers.Select( ( s, n ) => new Layer( s.From, s.To, plan.Start( n ) ) ).ToArray();
 		(Parameters, mean, square) = (net.GetParameters(), new float[total], new float[total]);
 
 		var (room, all) = (0, new Dictionary<(int, int, int), Strip>());
@@ -275,7 +275,7 @@ public sealed unsafe class Network
 	{
 		x.CopyTo( off );
 		if ( op == Op.Norm ) Rows.Change<Shifted>( off, by: -Fast.Sum( x ) / x.Length );
-		return 1f / MathF.Sqrt( Rows.Dot( off, off ) / (op == Op.Unit ? 1 : x.Length) + 1e-6f );
+		return 1f / MathF.Sqrt( Rows.Dot( off, off ) / (op == Op.Unit ? 1 : x.Length) + Plan.NormFloor );
 	}
 
 	/// <summary>A step's layer, and how long the rows are that it takes from and that it puts something into.</summary>
@@ -326,6 +326,15 @@ public sealed unsafe class Network
 		for ( var n = 0; n < count && s.Starts; n++ ) Rows.Change<AddScaled>( t.Gradient.AsSpan( l.Biases, l.To ), t.Of( t.Errors, s.To, n ) );
 	}
 
+	// --- Adam, here and on the card ---
+
+	/// <summary>How much of the running averages of the gradient and of its square stays each step, and how much is new.</summary>
+	internal const float Stays = 0.9f, New = 0.1f, SquareStays = 0.999f, SquareNew = 0.001f;
+	internal const float Epsilon = 1e-5f;
+
+	/// <summary>The longest a network's gradient can be, and how much faster the one that judges learns than the one that plays.</summary>
+	internal const float LongestGradient = 0.5f, JudgePace = 2f;
+
 	// --- Learning. Each worker handles one slice of the weights, so the slices can be done side by side ---
 
 	const int SliceSize = 4096;
@@ -353,18 +362,31 @@ public sealed unsafe class Network
 	{
 		var (from, length) = Slice( slice );
 		var clip = (float)Math.Min( 1.0, maxLength / (Math.Sqrt( squaredLength ) + 1e-8) );
-		var c1 = rate / (1f - MathF.Pow( 0.9f, count[0] ));
-		var c2 = 1f / (1f - MathF.Pow( 0.999f, count[0] ));
+		var c1 = rate / (1f - MathF.Pow( Stays, count[0] ));
+		var c2 = 1f / (1f - MathF.Pow( SquareStays, count[0] ));
 		Span<float> p = Parameters.AsSpan( from, length ), m = mean.AsSpan( from, length ), v = square.AsSpan( from, length ), g = summed.Gradient.AsSpan( from, length );
 		Rows.Change<Fade9>( m, g, by: clip );
 		Rows.Change<Fade999>( v, g, by: clip );
 		var (i, n) = (0, V.Count);
 		for ( ; i + n <= length; i += n )
-			(new V( p.Slice( i, n ) ) - new V( m.Slice( i, n ) ) * c1 / (Vector.SquareRoot( new V( v.Slice( i, n ) ) * c2 ) + new V( 1e-5f ))).CopyTo( p.Slice( i, n ) );
-		for ( ; i < length; i++ ) p[i] -= c1 * m[i] / (MathF.Sqrt( v[i] * c2 ) + 1e-5f);
+			(new V( p.Slice( i, n ) ) - new V( m.Slice( i, n ) ) * c1 / (Vector.SquareRoot( new V( v.Slice( i, n ) ) * c2 ) + new V( Epsilon ))).CopyTo( p.Slice( i, n ) );
+		for ( ; i < length; i++ ) p[i] -= c1 * m[i] / (MathF.Sqrt( v[i] * c2 ) + Epsilon);
 		g.Clear();
 	}
 
 	/// <summary>Everything it takes to carry on training.</summary>
 	internal (string, Array)[] Pieces( string whose ) => [($"{whose}.weights", Parameters), ($"{whose}.average gradients", mean), ($"{whose}.squared gradients", square), ($"{whose}.steps", count)];
+
+	/// <summary>Lists like that, as they go in a package.</summary>
+	internal static IEnumerable<(string, int[], Array)> Flat( IEnumerable<(string Name, Array All)> lists ) => lists.Select( x => (x.Name, new[] { x.All.Length }, x.All) );
+
+	/// <summary>Copy them back out of one. If any of them isn't there as it should be, nothing's copied and its name is returned.</summary>
+	internal static string Restore( Dictionary<string, (int[] Shape, Array All)> pieces, IEnumerable<(string Name, Array All)> lists )
+	{
+		var wanted = lists.ToArray();
+		foreach ( var (name, all) in wanted )
+			if ( !pieces.TryGetValue( name, out var saved ) || saved.All.Length != all.Length || saved.All.GetType() != all.GetType() || saved.Shape.Length != 1 ) return name;
+		foreach ( var (name, all) in wanted ) Array.Copy( pieces[name].All, all, all.Length );
+		return null;
+	}
 }

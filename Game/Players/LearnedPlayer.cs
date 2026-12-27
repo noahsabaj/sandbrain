@@ -31,7 +31,7 @@ public abstract class LearnedPlayer : Component
 	public virtual float ThinkEvery => 0.1f;
 
 	/// <summary>How big their network is: see <see cref="Kind.Hidden"/>.</summary>
-	public virtual int[] Hidden => [64, 64];
+	public virtual int[] Hidden => Kind.UsualHidden;
 
 	/// <summary>
 	/// How much they remember for as long as a round lasts: see <see cref="Kind.Memory"/>. With 0 they only ever react to what's in front of them. Somebody who
@@ -49,7 +49,7 @@ public abstract class LearnedPlayer : Component
 	public virtual Plan Thinks( int sees, int decides ) => null;
 
 	/// <summary>How far ahead they care, per decision. 0.99 is about 100 decisions.</summary>
-	public virtual float Patience => 0.99f;
+	public virtual float Patience => Kind.UsualPatience;
 
 	/// <summary>How likely each option is before they've learned anything, group after group. Equal if it's null.</summary>
 	public virtual float[] Habits => null;
@@ -159,7 +159,7 @@ public abstract class LearnedPlayer : Component
 			record ??= Practice.Join( this, sees, decides );
 			thinker = record.Begin( senses, chosen );
 			deciding = true;
-			if ( thinker is not null ) senses.CopyTo( thinker.Input );
+			if ( thinker is not null ) senses.All.CopyTo( thinker.Input );
 			return;
 		}
 
@@ -173,7 +173,7 @@ public abstract class LearnedPlayer : Component
 
 		if ( thinker is null ) thinker = new Thinker( brain );
 		else thinker.Net = brain;
-		senses.CopyTo( thinker.Input );
+		senses.All.CopyTo( thinker.Input );
 		deciding = true;
 	}
 
@@ -220,9 +220,7 @@ public sealed class Senses
 	internal void MustBe( ref Parts first, string who )
 	{
 		first ??= [.. parts];
-		var n = 0;
-		foreach ( var part in first ) if ( n >= parts.Count || parts[n++] != part ) n = int.MaxValue;
-		if ( n != parts.Count ) throw new Exception( $"{who}'s Look has to add the same things every time, but {Parts.Difference( first, [.. parts] )}" );
+		if ( !first.SequenceEqual( parts ) ) throw new Exception( $"{who}'s Look has to add the same things every time, but {Parts.Difference( first, [.. parts] )}" );
 	}
 
 	void Name( string name, int count )
@@ -230,7 +228,7 @@ public sealed class Senses
 		if ( parts.Count > 0 && parts[^1].Name == name ) parts[^1] = (name, parts[^1].Length + count);
 		else parts.Add( (name, count) );
 	}
-	internal void CopyTo( float[] to ) => Array.Copy( values, to, Count );
+
 	internal ReadOnlySpan<float> All => values.AsSpan( 0, Count );
 
 	public void Add( float value ) => Add( "", value );
@@ -239,12 +237,18 @@ public sealed class Senses
 	public void Add( Vector3 value ) => Add( "", value );
 	public void Add( ReadOnlySpan<float> all ) => Add( "", all );
 
+	void MakeRoom( int more )
+	{
+		if ( Count + more > values.Length )
+			Array.Resize( ref values, Math.Max( Count * 2, Count + more ) );
+	}
+	void Put( float value ) => values[Count++] = float.IsFinite( value ) ? value : 0f;
+
 	public void Add( string name, float value )
 	{
 		Name( name, 1 );
-		if ( Count == values.Length )
-			Array.Resize( ref values, Count * 2 );
-		values[Count++] = float.IsFinite( value ) ? value : 0f;
+		MakeRoom( 1 );
+		Put( value );
 	}
 
 	public void Add( string name, bool value ) => Add( name, value ? 1f : 0f );
@@ -253,9 +257,8 @@ public sealed class Senses
 	public void Add( string name, ReadOnlySpan<float> all )
 	{
 		Name( name, all.Length );
-		if ( Count + all.Length > values.Length )
-			Array.Resize( ref values, Math.Max( Count * 2, Count + all.Length ) );
-		foreach ( var x in all ) values[Count++] = float.IsFinite( x ) ? x : 0f;
+		MakeRoom( all.Length );
+		foreach ( var x in all ) Put( x );
 	}
 }
 
@@ -285,21 +288,20 @@ public sealed class LearnedPlayers : GameObjectSystem<LearnedPlayers>
 		players.RemoveAll( p => !p.IsValid() || !p.Active || p.IsProxy );
 
 		// If something's wrong with one player, the rest carry on
-		foreach ( var player in players )
-			try { player.Join( players ); }
-			catch ( Exception e ) { player.Fail( e ); }
-		foreach ( var player in players )
-			try { if ( player.IsDue( Time.Delta ) ) ready.Add( player ); }
-			catch ( Exception e ) { player.Fail( e ); }
+		Each( players, player => player.Join( players ) );
+		Each( players, player => { if ( player.IsDue( Time.Delta ) ) ready.Add( player ); } );
 		if ( ready.Count == 0 ) return;
 
 		// They all look, then they all think, and then they all do something about it
-		foreach ( var player in ready )
-			try { player.Sense(); }
-			catch ( Exception e ) { player.Fail( e ); }
+		Each( ready, player => player.Sense() );
 		ThinkTogether();
-		foreach ( var player in ready )
-			try { player.Do(); }
+		Each( ready, player => player.Do() );
+	}
+
+	static void Each( List<LearnedPlayer> players, Action<LearnedPlayer> what )
+	{
+		foreach ( var player in players )
+			try { what( player ); }
 			catch ( Exception e ) { player.Fail( e ); }
 	}
 
@@ -322,8 +324,6 @@ public sealed class LearnedPlayers : GameObjectSystem<LearnedPlayers>
 			}
 			using ( new Practice.Timed( Practice.Part.Thinking ) ) Thinker.ThinkTogether( alike.AsSpan( 0, count ) );
 		}
-		foreach ( var player in ready )
-			try { if ( player.Thinking is not null ) player.Decide(); }
-			catch ( Exception e ) { player.Fail( e ); }
+		Each( ready, player => { if ( player.Thinking is not null ) player.Decide(); } );
 	}
 }

@@ -18,7 +18,7 @@ public sealed class PpoSettings
 	public float Rate = 0.003f;
 
 	/// <summary>How far ahead they care, per decision. 0.99 is about 100 decisions.</summary>
-	public float Patience = 0.99f;
+	public float Patience = Kind.UsualPatience;
 
 	/// <summary>How much they're rewarded for trying different things. It fades as training goes on.</summary>
 	public float Exploration = 0.02f;
@@ -82,7 +82,7 @@ public sealed partial class Ppo
 
 		// The last numbers in the network are the last layer's biases, one for each option
 		for ( var a = 0; a < actions; a++ )
-			policy.Parameters[^(actions - a)] = MathF.Log( MathF.Max( habits[a], 1e-4f ) );
+			policy.Parameters[^(actions - a)] = Kind.Lean( habits[a] );
 		policy.Changed();
 	}
 
@@ -135,7 +135,7 @@ public sealed partial class Ppo
 	}
 
 	/// <summary>Everything it takes to carry on another time. It's the same kind of file as <see cref="Save"/> makes, with more in it.</summary>
-	public byte[] Keep() => ForGame().Save( new Label { Name = Kind.Name, Major = last?.Major ?? 1, Minor = last?.Minor ?? 0, Parent = last?.Id ?? "", Taught = Story }, exact: true, Rest.Select( x => (x.Name, new[] { x.All.Length }, x.All) ) );
+	public byte[] Keep() => ForGame().Save( new Label { Name = Kind.Name, Major = last?.Major ?? 1, Minor = last?.Minor ?? 0, Parent = last?.Id ?? "", Taught = Story }, exact: true, Network.Flat( Rest ) );
 
 	/// <summary>Carry on from what was kept. If it's for a different kind of player, this says what's different.</summary>
 	public void Resume( byte[] kept )
@@ -146,8 +146,7 @@ public sealed partial class Ppo
 		var net = NeuralNet.Load( (label, pieces) );
 		var was = new Kind { Sees = net.Sees, Decides = net.Decides, Plan = net.Plan };
 		if ( Kind.Difference( was, Kind ) is { } difference ) throw new ArgumentException( $"That was kept from learning something else. {difference}" );
-		if ( Rest.FirstOrDefault( x => !pieces.TryGetValue( x.Name, out var it ) || it.All.Length != x.All.Length ).Name is { } missing ) throw new ArgumentException( $"It can't carry on from that, because it hasn't the right {missing}. Is it only the network?" );
-		foreach ( var (name, all) in Rest ) Array.Copy( pieces[name].All, all, all.Length );
+		if ( Network.Restore( pieces, Rest ) is { } missing ) throw new ArgumentException( $"It can't carry on from that, because it hasn't the right {missing}. Is it only the network?" );
 		net.GetParameters().CopyTo( policy.Parameters, 0 );
 		policy.Changed();
 		value.Changed();

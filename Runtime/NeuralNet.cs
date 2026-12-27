@@ -37,7 +37,7 @@ public sealed class NeuralNet
 	internal sealed class Layer( int from, int to, Float4[] weights = null, Float4[] biases = null )
 	{
 		public readonly int From = from, To = to;
-		public readonly Float4[] Weights = weights ?? new Float4[from * ((to + 15) / 16 * 4)], Biases = biases ?? new Float4[(to + 15) / 16 * 4];
+		public readonly Float4[] Weights = weights ?? new Float4[from * Fast.Room( to )], Biases = biases ?? new Float4[Fast.Room( to )];
 	}
 	internal readonly Layer[] Layers;
 	bool? simple;
@@ -89,7 +89,9 @@ public sealed class NeuralNet
 		(Plan, Sees, Decides, Rules, Middle, Spread, Over) = (like.Plan, like.Sees, like.Decides, like.Rules, like.Middle, like.Spread, like.Over);
 		Layers = layers;
 	}
-	internal NeuralNet With( Layer[] layers ) => new( this, layers );
+
+	/// <summary>What this one was taught, about the same inputs, by other weights or another plan.</summary>
+	internal NeuralNet Rebuilt( Plan plan, float[] parameters, Parts decides = null ) => new NeuralNet( plan, parameters ).Taught( Sees, decides ?? Decides, Rules ).Taking( Middle, Spread );
 
 	/// <summary>The same network, with names for what it was taught.</summary>
 	public NeuralNet Taught( Parts sees, Parts decides, string rules = "" )
@@ -119,14 +121,14 @@ public sealed class NeuralNet
 
 	public float[] GetParameters()
 	{
-		var parameters = new float[Layers.Sum( l => (l.From + 1) * l.To )];
+		var parameters = new float[Plan.Start( Layers.Length )];
 		Exchange( parameters, false );
 		return parameters;
 	}
 
 	void Exchange( float[] all, bool take )
 	{
-		if ( all.Length != Layers.Sum( l => (l.From + 1) * l.To ) )
+		if ( all.Length != Plan.Start( Layers.Length ) )
 			throw new ArgumentException( "That isn't how many weights a network of this size has" );
 		var start = 0;
 		foreach ( var l in Layers )

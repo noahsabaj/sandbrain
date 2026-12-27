@@ -77,7 +77,8 @@ sealed class Scaling
 public sealed partial class Ppo
 {
 	internal const int BlockSize = 128;
-	const float Lambda = 0.95f;
+	/// <summary>How much of what came later counts towards how well a decision went, here and on the card.</summary>
+	internal const float Lambda = 0.95f;
 
 	/// <summary>
 	/// How many decisions in a row are gone over together: 16, 32, 64 or 128. What players remember can only be blamed or thanked for

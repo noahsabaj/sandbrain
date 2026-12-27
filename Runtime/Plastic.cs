@@ -34,7 +34,7 @@ public static class Plastic
 			next[write + width] = direction[i];
 		}
 		Array.Copy( before, before.Length - count, next, next.Length - count, count );
-		return new NeuralNet( plan, next ).Taught( source.Sees, source.Decides, source.Rules ).Taking( source.Middle, source.Spread );
+		return source.Rebuilt( plan, next );
 	}
 
 	/// <summary>
@@ -42,13 +42,9 @@ public static class Plastic
 	/// With features h, the instantaneous map is W h + B diag(memory) A h, plus the additive state readout.
 	/// The factors A and B are learned. There is no option vocabulary, clock or designated slow group.
 	/// </summary>
-	public static Plan Programmed( int observations, int first, int second, int memory, int outputs, float lean = 0 )
-		=> Programmed( observations, first, second, memory, outputs, lean, recurrent: false );
-
-	/// <summary>When recurrent, any old state coordinate can also modulate a learned
-	/// feature before every write gate and proposed update. All coordinates have
-	/// the same access. The new matrix columns can start at zero when growing an actor.</summary>
-	public static Plan Programmed( int observations, int first, int second, int memory, int outputs, float lean, bool recurrent )
+	/// <param name="recurrent">Any old state coordinate can also modulate a learned feature before every write gate
+	/// and proposed update. All coordinates have the same access. The new matrix columns can start at zero when growing an actor.</param>
+	public static Plan Programmed( int observations, int first, int second, int memory, int outputs, float lean = 0, bool recurrent = false )
 	{
 		if ( observations < 1 || first < 1 || second < 1 || memory < 1 || outputs < 1 || !float.IsFinite( lean ) )
 			throw new ArgumentOutOfRangeException();

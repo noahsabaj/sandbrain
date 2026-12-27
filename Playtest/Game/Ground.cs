@@ -11,7 +11,8 @@ namespace Sandbrain;
 /// </summary>
 internal sealed class Ground
 {
-	public const float Cell = 32f;
+	public const float Cell = Grid.Cell;
+	public const float UsualRadius = 16f, UsualHeight = 72f;
 	const float Step = 18f, LongestDrop = 600f;
 	const int Most = 40000;
 
@@ -46,7 +47,7 @@ internal sealed class Ground
 	readonly PriorityQueue<Spot, float> queue = new();
 
 	/// <summary>The size of whoever's walking.</summary>
-	public float Radius = 16f, Height = 72f, JumpHeight = 44f;
+	public float Radius = UsualRadius, Height = UsualHeight, JumpHeight = 44f;
 
 	static readonly (int X, int Y)[] around = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
@@ -77,7 +78,8 @@ internal sealed class Ground
 		return best;
 	}
 
-	static (int, int) Column( Vector3 p ) => ((int)MathF.Floor( p.x / Cell ), (int)MathF.Floor( p.y / Cell ));
+	static (int, int) Column( Vector3 p ) => Grid.Column( p.x, p.y );
+	static Vector3 CellMiddle( int x, int y, float z = 0f ) => new( (x + 0.5f) * Cell, (y + 0.5f) * Cell, z );
 
 	Spot Add( Vector3 position )
 	{
@@ -111,7 +113,7 @@ internal sealed class Ground
 			{
 				var column = Column( spot.Position );
 				if ( spot.Ways.Any( w => Column( w.To.Position ) == (column.Item1 + x, column.Item2 + y) ) ) continue;
-				var middle = new Vector3( (column.Item1 + x + 0.5f) * Cell, (column.Item2 + y + 0.5f) * Cell, 0f );
+				var middle = CellMiddle( column.Item1 + x, column.Item2 + y );
 				if ( Reach( scene, spot.Position, middle, Step ) is { } walked ) Join( spot, walked, false );
 				else if ( Reach( scene, spot.Position, middle, JumpHeight ) is { } jumped ) Join( spot, jumped, true );
 			}
@@ -189,7 +191,7 @@ internal sealed class Ground
 
 	/// <summary>
 	/// Look for floor with a roof over it that can't be walked to from the start: a room with no way in,
-	/// perhaps. Returns the middle of each piece. If you could step off it on to somewhere that can be walked to, it's
+	/// perhaps. Returns every spot of each piece of it. If you could step off it on to somewhere that can be walked to, it's
 	/// only the top of a table or a shelf, and that doesn't count.
 	/// </summary>
 	public List<Vector3> ClosedOff( Scene scene )
@@ -205,7 +207,7 @@ internal sealed class Ground
 			for ( var y = bounds.Mins.y; y < bounds.Maxs.y; y += Cell )
 			{
 				var column = Column( new Vector3( x, y, 0f ) );
-				var at = new Vector3( (column.Item1 + 0.5f) * Cell, (column.Item2 + 0.5f) * Cell, top );
+				var at = CellMiddle( column.Item1, column.Item2, top );
 				for ( var layer = 0; layer < 8 && at.z > bounds.Mins.z - 50f; layer++ )
 				{
 					var down = scene.Trace.Ray( at, at.WithZ( bounds.Mins.z - 60f ) ).IgnoreDynamic().IgnoreKeyframed().Run();
@@ -221,20 +223,11 @@ internal sealed class Ground
 				}
 			}
 
-		var pieces = found.ToLookup( Column );
-		var (seen, rooms) = (new HashSet<Vector3>(), new List<Vector3>());
-		foreach ( var start in found )
+		var rooms = new List<Vector3>();
+		foreach ( var piece in Grid.Pieces( found, p => (p.x, p.y, p.z) ) )
 		{
-			if ( !seen.Add( start ) ) continue;
-			var piece = new List<Vector3> { start };
-			for ( var n = 0; n < piece.Count; n++ )
-				foreach ( var (x, y) in around )
-				{
-					var (column, here) = (Column( piece[n] ), piece[n]);
-					piece.AddRange( pieces[(column.Item1 + x, column.Item2 + y)].Where( p => MathF.Abs( p.z - here.z ) < 50f && seen.Add( p ) ) );
-				}
 			// The edge can be most of a cell further on, so a longer step may be needed to clear it
-			bool StepsOff( Vector3 p ) => Enumerable.Range( 0, 16 ).Any( n => around[n % 8] is var (x, y) && Reach( scene, p, new Vector3( (Column( p ).Item1 + x * (1 + n / 8) + 0.5f) * Cell, (Column( p ).Item2 + y * (1 + n / 8) + 0.5f) * Cell, 0f ), Step ) is { } landed && At( landed ) is not null );
+			bool StepsOff( Vector3 p ) => Enumerable.Range( 0, 16 ).Any( n => around[n % 8] is var (x, y) && Reach( scene, p, CellMiddle( Column( p ).Item1 + x * (1 + n / 8), Column( p ).Item2 + y * (1 + n / 8) ), Step ) is { } landed && At( landed ) is not null );
 			if ( !piece.Any( StepsOff ) ) rooms.AddRange( piece );
 		}
 		return rooms;

@@ -62,6 +62,7 @@ sealed class Options
 	public string this[string name, string otherwise] => args.FirstOrDefault( a => a.StartsWith( name + "=" ) )?[(name.Length + 1)..] ?? otherwise;
 	public int Whole( string name, int otherwise ) => this[name, null] is { } said ? int.Parse( said ) : otherwise;
 	public float Number( string name, float otherwise ) => this[name, null] is { } said ? float.Parse( said, System.Globalization.CultureInfo.InvariantCulture ) : otherwise;
+	public bool Flag( string name ) => this[name, null] == "true";
 	public int Count => Whole( "games", Math.Max( 1, Environment.ProcessorCount * 2 / 3 ) );
 
 	/// <summary>Do something, and say so if it goes wrong. Returns what the program should.</summary>
@@ -149,7 +150,7 @@ sealed class Games : IDisposable
 		IsFast = details.RootElement.GetProperty( "Metadata" ).TryGetProperty( "Compiler", out var compiler ) && compiler.ValueKind == JsonValueKind.Object && compiler.TryGetProperty( "ReleaseMode", out var mode ) && mode.GetString() == "Release";
 		StartupScene = details.RootElement.GetProperty( "Metadata" ).TryGetProperty( "StartupScene", out var scene ) ? scene.GetString() : null;
 		data = Path.Combine( Path.GetFullPath( engine ), "data", org, ident );
-		Post = Path.Combine( data, "sandbrain" );
+		Post = Path.Combine( data, Protocol.Folder );
 		kept = data.TrimEnd( Path.DirectorySeparatorChar ) + ".before-practice";
 		Logs = Path.Combine( Path.GetTempPath(), "sandbrain-logs", $"{org}.{ident}" );
 		started = Path.Combine( Logs, "games.txt" );
@@ -181,7 +182,7 @@ sealed class Games : IDisposable
 	/// <summary>Start this many games, and tell them all what they're for.</summary>
 	public void Start( int count, PracticeSettings settings )
 	{
-		File.WriteAllText( Path.Combine( Post, "practice.json" ), JsonSerializer.Serialize( settings ) );
+		File.WriteAllText( Path.Combine( Post, Protocol.Settings ), JsonSerializer.Serialize( settings ) );
 		for ( var i = 0; i < count; i++ )
 			running.Add( StartOne( i ) );
 		File.WriteAllLines( started, running.Select( g => g.Id.ToString() ) );
@@ -204,7 +205,7 @@ sealed class Games : IDisposable
 			if ( line is null ) return;
 			try { log.WriteLine( line ); }
 			catch ( ObjectDisposedException ) { return; }
-			if ( playing == 0 && line.Contains( "s&brain: practising in" ) ) playing = Stopwatch.GetTimestamp();
+			if ( playing == 0 && line.Contains( Protocol.Practising ) ) playing = Stopwatch.GetTimestamp();
 			if ( new[] { "Error | ", "Failed to load startup scene", "Missing Component" }.Any( line.Contains ) )
 				broken ??= $"The game wouldn't start: {line}\nIt has to compile, and its scenes have to be compiled. Opening it once in the s&box editor does both.";
 		}

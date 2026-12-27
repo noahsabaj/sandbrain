@@ -54,7 +54,8 @@ sealed class GpuNetwork
 	{
 		this.inference = inference;
 		(this.lender, lent) = (lender, lender?.remembers > 0 ? lender.Mind : lender is null ? null : [lender.Seen]);
-		(this.gpu, this.t, this.net, plan, remembers) = (gpu, t, net, new( net.Plan, t, most, gpu.Multiplies( t ) ? 16 : Tile, inference ), net.Plan.Remembers);
+		(this.gpu, this.t, this.net, remembers) = (gpu, t, net, net.Plan.Remembers);
+		plan = new( net.Plan, t, most, Down, inference );
 		shapes = new (int, int, int, int, int)[net.Plan.Layers.Length];
 		foreach ( var (n, (from, to)) in net.Plan.Layers.Index() )
 		{
@@ -78,9 +79,10 @@ sealed class GpuNetwork
 	/// <param name="first">The first of the tile, among those that go side by side.</param>
 	/// <param name="start">Where this moment's rows start.</param>
 	/// <param name="momentary">Whether they're all from the same moment.</param>
-	void Write( Kernel k, GpuPlan.Run[] runs, int down, V first, V start, V moment, int moments, bool momentary, bool back )
+	void Write( Kernel k, GpuPlan.Run[] runs, V first, V start, V moment, int moments, bool momentary, bool back )
 	{
 		var (rows, goes, kept, late, zero) = (k.Given( 0 ), k.Given( 1 ), k.Given( 2 ), k.Given( 3 ), k.Const( "f32", 0 ));
+		var down = Down;
 		// Numbers that are next to each other are done four at a time, if they can be
 		var four = false;
 		V who = default, row = default;
@@ -190,7 +192,6 @@ sealed class GpuNetwork
 	/// others wait for memory. In a PC, tiles like these take groups of no more than 64.
 	/// </summary>
 	int Down => gpu.Multiplies( t ) ? 16 : Tile;
-	int Along => Down;
 	const int Teams = 2;
 
 	/// <summary>How many threads there are in a group that goes through several turns.</summary>
@@ -221,9 +222,9 @@ sealed class GpuNetwork
 				for ( var n = 0; n < turns.Length; n++ )
 				{
 					var turn = turns[back ? turns.Length - 1 - n : n];
-					if ( !turn[0].All[0].IsLayer ) Write( k, turn, down, first, start, moment, moments, follows || moments == 1, back );
-					else if ( n + 1 < turns.Length && (back ? Leads( turn, turns[turns.Length - 2 - n] ) : Follows( turn, turns[n + 1] )) ) Layer( k, turn[0], down, first + start, back, turns[back ? turns.Length - 1 - ++n : ++n][0] );
-					else foreach ( var r in turn ) Layer( k, r, down, first + start, back );
+					if ( !turn[0].All[0].IsLayer ) Write( k, turn, first, start, moment, moments, follows || moments == 1, back );
+					else if ( n + 1 < turns.Length && (back ? Leads( turn, turns[turns.Length - 2 - n] ) : Follows( turn, turns[n + 1] )) ) Layer( k, turn[0], first + start, back, turns[back ? turns.Length - 1 - ++n : ++n][0] );
+					else foreach ( var r in turn ) Layer( k, r, first + start, back );
 				}
 			}
 			var mine = k.Group( 0 ) * down;
@@ -237,14 +238,15 @@ sealed class GpuNetwork
 	}
 
 	/// <summary>How much of something has to be gone through. Something that's only for multiplying can stop soon after the last number.</summary>
-	int Fit( int size ) => gpu.Multiplies( t ) ? (size + Along - 1) / Along * Along : Gpu.Up( size );
+	int Fit( int size ) => gpu.Multiplies( t ) ? (size + Down - 1) / Down * Down : Gpu.Up( size );
 
 	/// <summary>A layer, for a tile of rows from this one.</summary>
 	/// <param name="then">What's done with every number that comes out of it, if that's all there is to the next turn.</param>
-	void Layer( Kernel k, GpuPlan.Run run, int down, V row, bool back, GpuPlan.Run then = null )
+	void Layer( Kernel k, GpuPlan.Run run, V row, bool back, GpuPlan.Run then = null )
 	{
 		var x = run.All[0];
 		var ((inside, outside, wide, tall, at), none) = (shapes[x.Layer], k.Const( "u32", 0 ));
+		var down = Down;
 		V Place( Dictionary<int, long> rooms, Block of ) => k.Given( 0 ) + rooms[of.Of] + (row.As( "u64" ) * ((long)Gpu.Up( plan.Things[of.Of].Size ) * Kernel.Bytes( plan.Type( rooms, of.Of ) ))) + (double)of.At * Kernel.Bytes( plan.Type( rooms, of.Of ) );
 		V Weights( int which, long i, string t ) => k.Given( which ) + (double)i * Kernel.Bytes( t );
 		V At( Block of, V r, V c ) => r * Gpu.Up( plan.Things[of.Of].Size ) + c;
@@ -466,13 +468,8 @@ sealed class GpuNetwork
 		gpu.Send<byte>( Array.ConvertAll( flags, x => (byte)x ), trainable );
 		if ( !skipProtected ) return;
 		layerActive = new bool[shapes.Length];
-		int start = 0;
 		for ( int i = 0; i < shapes.Length; i++ )
-		{
-			int length = (shapes[i].From + 1) * shapes[i].To;
-			layerActive[i] = open.AsSpan( start, length ).Contains( true );
-			start += length;
-		}
+			layerActive[i] = open.AsSpan( net.Plan.Start( i ), (shapes[i].From + 1) * shapes[i].To ).Contains( true );
 		var last = plan.Things[plan.Out.Of];
 		if ( last.IsLayer && last.Home == plan.Out && last.Slope == null &&
 			layerActive[last.Layer] && layerActive.Count( v => v ) == 1 &&
@@ -519,14 +516,14 @@ sealed class GpuNetwork
 			if ( masked ) update &= k.Load( "u8", k.Given( 8 ), i ).As( "u32" ) > 0;
 			k.If( update, () =>
 			{
-				var g = Get( 3 ) * (0.5 / (squared.Now.Root + 1e-8)).Min( k.Const( "f32", 1 ) );
-				var (m, s) = (Get( 1 ) * 0.9 + g * 0.1, Get( 2 ) * 0.999 + g * g * 0.001);
-				var now = Get( 0 ) - m * k.Number( 6 ) / ((s * k.Number( 7 )).Root + 1e-5);
+				var g = Get( 3 ) * (Network.LongestGradient / (squared.Now.Root + 1e-8)).Min( k.Const( "f32", 1 ) );
+				var (m, s) = (Get( 1 ) * Network.Stays + g * Network.New, Get( 2 ) * Network.SquareStays + g * g * Network.SquareNew);
+				var now = Get( 0 ) - m * k.Number( 6 ) / ((s * k.Number( 7 )).Root + Network.Epsilon);
 				foreach ( var (n, x) in new[] { (0, now), (1, m), (2, s) } ) k.Store( k.Given( n ), i, x );
 				k.Store( k.Given( 4 ), i, now.As( t ) );
 			} );
 			for ( var p = 0; p < Parts; p++ ) k.Store( k.Given( 3 ), i + (double)p * total, zero );
-		} ), (total / Each, 1, 1), weights.Address, mean.Address, square.Address, slopes.Address, rounded.Address, lengths.Address, Gpu.Number( rate / (1f - MathF.Pow( 0.9f, steps )) ), Gpu.Number( 1f / (1f - MathF.Pow( 0.999f, steps )) ), trainable.Address ).Wait();
+		} ), (total / Each, 1, 1), weights.Address, mean.Address, square.Address, slopes.Address, rounded.Address, lengths.Address, Gpu.Number( rate / (1f - MathF.Pow( Network.Stays, steps )) ), Gpu.Number( 1f / (1f - MathF.Pow( Network.SquareStays, steps )) ), trainable.Address ).Wait();
 	}
 
 	/// <summary>Take everything from the network it was made from, or give it back.</summary>

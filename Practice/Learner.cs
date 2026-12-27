@@ -14,6 +14,7 @@ sealed class Learner
 	public const int Lot = 16384;
 
 	public readonly Kind Kind;
+	string Name => Kind.Name + ending;
 	public int Waiting { get; private set; }
 
 	/// <summary>How many decisions it has been given to learn from this time.</summary>
@@ -113,7 +114,7 @@ sealed class Learner
 		resumed = true;
 		Leave( path, ppo.Keep() );
 	}
-	string PathIn( string folder ) => Path.Combine( folder, "training_" + Package.FileFor( Kind.Name + ending ) );
+	string PathIn( string folder ) => Path.Combine( folder, "training_" + Package.FileFor( Name ) );
 
 	/// <summary>Carry on from last time. Returns how many decisions it had learned from, or null if there's nothing to go on from.</summary>
 	public long? Resume( string folder )
@@ -132,7 +133,7 @@ sealed class Learner
 		var lesson = new Lesson { Version = ++version, Progress = progress, Net = ppo.ForGame() };
 		using var p = new Parcel();
 		lesson.Pass( p );
-		Leave( Path.Combine( folder, $"net_{Kind.Name}.bin" ), p.Seal() );
+		Leave( Path.Combine( folder, $"{Protocol.Net}{Kind.Name}.bin" ), p.Seal() );
 	}
 
 	/// <summary>Put a file there all at once, so nobody finds half of it.</summary>
@@ -145,8 +146,9 @@ sealed class Learner
 	public string Report( double seconds )
 	{
 		var speed = (total - reported) / Math.Max( seconds - lastReport, 0.1 );
-		results = new[] { (Key: "reward a round", Value: reward / Math.Max( rounds, 1 )) }.Concat( notes.OrderBy( n => n.Key ).Select( n => (n.Key, n.Value.Sum / n.Value.Count) ) ).ToDictionary( x => x.Item1, x => x.Item2 );
-		var line = $"{seconds / 60,5:0.0} min  {Kind.Name}: {total / 1e6:0.00} million decisions ({speed:N0} a second), reward {reward / Math.Max( rounds, 1 ):0.00} a round, {unsure:0.00} unsure"
+		var average = reward / Math.Max( rounds, 1 );
+		results = new[] { (Key: "reward a round", Value: average) }.Concat( notes.OrderBy( n => n.Key ).Select( n => (n.Key, n.Value.Sum / n.Value.Count) ) ).ToDictionary( x => x.Item1, x => x.Item2 );
+		var line = $"{seconds / 60,5:0.0} min  {Kind.Name}: {total / 1e6:0.00} million decisions ({speed:N0} a second), reward {average:0.00} a round, {unsure:0.00} unsure"
 			+ string.Concat( results.Skip( 1 ).Select( r => $", {r.Key} {r.Value:0.##}" ) ) + (late > 0 ? $", {late:N0} too late" : "");
 		(reported, lastReport, reward, rounds, late) = (total, seconds, 0, 0, 0);
 		notes.Clear();
@@ -156,8 +158,7 @@ sealed class Learner
 	/// <summary>Package the network, so it's part of the game from then on.</summary>
 	public string Save( string folder )
 	{
-		var name = Kind.Name + ending;
-		return $"{ppo.Save( Path.Combine( folder, Package.FileFor( name ) ), name, results: results )}\nin {folder}";
+		return $"{ppo.Save( Path.Combine( folder, Package.FileFor( Name ) ), Name, results: results )}\nin {folder}";
 	}
 }
 
@@ -188,9 +189,9 @@ sealed class School( string post, Options options, string kept )
 	public bool Attend( double now, double length, double enough )
 	{
 		var found = false;
-		foreach ( var file in Directory.EnumerateFiles( post, "player_*.bin" ).ToArray() )
+		foreach ( var file in Directory.EnumerateFiles( post, $"{Protocol.Player}*.bin" ).ToArray() )
 			if ( Games.Take( file, ref parcel ) is > 0 and var size ) Meet( new Parcel( parcel, size ) );
-		foreach ( var file in Directory.EnumerateFiles( post, "moves_*.bin" ).ToArray() )
+		foreach ( var file in Directory.EnumerateFiles( post, $"{Protocol.Moves}*.bin" ).ToArray() )
 		{
 			// When there's plenty to be going on with, leave the rest where it is. The games wait if it isn't picked up
 			if ( Players.Values.Any( p => p.Waiting >= Learner.Lot * 2 ) ) break;
@@ -223,7 +224,7 @@ sealed class School( string post, Options options, string kept )
 			if ( Players.ContainsKey( kind.Name ) || (only is not null && only != kind.Name) ) return;
 			var p = Players[kind.Name] = new Learner( kind, options, Random.Shared.Next() );
 			keptAt[p] = HeardAt = now;
-			if ( options["resume", "false"] == "true" && p.Resume( kept ) is { } before ) Console.WriteLine( $"{kind.Name} carries on from {before / 1e6:0.0} million decisions" );
+			if ( options.Flag( "resume" ) && p.Resume( kept ) is { } before ) Console.WriteLine( $"{kind.Name} carries on from {before / 1e6:0.0} million decisions" );
 			p.Publish( post, 0f );
 			Console.WriteLine( $"{kind.Name}: sees {kind.Sees.Total} numbers ({kind.Sees}), and decides {string.Join( " and ", kind.Decides.Select( d => $"{d.Name} out of {d.Length}".Trim() ) )}" );
 		}

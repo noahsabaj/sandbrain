@@ -22,7 +22,6 @@ button.find { cursor:pointer } button.find:hover { border-color:var(--quiet) }
 .find b { display:flex; gap:9px; font-weight:600; overflow-wrap:anywhere }
 .find span.text { display:block; color:var(--quiet); margin-top:3px }
 .n { flex:none; min-width:22px; height:22px; padding:0 5px; border-radius:11px; color:var(--card); font-size:12px; line-height:22px; text-align:center }
-.Broken .n { background:var(--bad) } .Look .n { background:var(--look) } .Never .n { background:var(--lost) }
 pre { margin:8px 0 0; padding:8px 10px; background:var(--page); border-radius:5px; font:12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; overflow-wrap:anywhere }
 .map { position:sticky; top:16px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px }
 canvas { display:block; width:100%; cursor:crosshair }
@@ -47,18 +46,19 @@ const D = /*DATA*/null;
 const $ = id => document.getElementById(id), make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 document.title = `${D.title} playtest`;
 $('title').textContent = `${D.title}: playtest`;
-const been = D.spots.filter(s => s[3] > 0).length, part = been === D.spots.length ? 'all' : Math.min(99, Math.round(100 * been / Math.max(1, D.spots.length))) + '%';
-$('about').textContent = `${D.plays.toLocaleString()} plays of ${D.scene}, which is ${D.hours} hours of game time, in ${D.minutes} minutes. The players reached ${part} of the floor they could have.`;
+$('about').textContent = `${D.plays.toLocaleString()} plays of ${D.scene}, which is ${D.hours} hours of game time, in ${D.minutes} minutes. The players reached ${D.part} of the floor they could have.`;
 
 // Findings
 const left = $('left'), cards = [];
 let picked = -1;
-const intro = { 'Broken': 'Broken', 'Look at': 'Worth a look', 'Never found': 'Never found' };
+// Each level of finding: its heading, and its colour
+const levels = { 'Broken': ['Broken', '--bad'], 'Look at': ['Worth a look', '--look'], 'Never found': ['Never found', '--lost'] };
 let level = '';
 D.findings.forEach((f, i) => {
-  if (f.level !== level) left.append(make('h2', '', intro[level = f.level]));
-  const c = make(f.where ? 'button' : 'div', `find ${f.level.split(' ')[0]}`), b = make('b');
-  b.append(make('span', 'n', i + 1), make('span', '', f.title));
+  if (f.level !== level) left.append(make('h2', '', levels[level = f.level][0]));
+  const c = make(f.where ? 'button' : 'div', 'find'), b = make('b'), n = make('span', 'n', i + 1);
+  n.style.background = `var(${levels[f.level][1]})`;
+  b.append(n, make('span', '', f.title));
   c.append(b, make('span', 'text', f.text));
   if (f.lines.length) c.append(make('pre', '', f.lines.join('\n')));
   if (f.where) c.onclick = () => pick(i === picked ? -1 : i);
@@ -77,7 +77,7 @@ if (groups.size) {
   left.append(make('h2', '', 'How far plays get'), make('p', 'hint', 'How many plays saw each thing happen, and how far in it usually came.'));
   // States first, then numbers, switches, and whatever it said on screen
   const kind = v => v[0] === '"' ? 3 : v === 'true' || v === 'false' ? 2 : /^(about |-?\d)/.test(v) ? 1 : 0, words = g => kind(g[1][0].value);
-  [...groups].filter(g => g[1].length > 0).sort((a, b) => words(a) - words(b) || b[1].length - a[1].length).forEach(([name, rows], i) => {
+  [...groups].sort((a, b) => words(a) - words(b) || b[1].length - a[1].length).forEach(([name, rows], i) => {
     const d = make('details', 'reach'), t = make('table');
     d.open = i < 3;
     d.append(make('summary', '', name), t);
@@ -121,7 +121,7 @@ function draw() {
   D.findings.forEach((n, i) => {
     if (!n.where || !on(n.where[2], f)) return;
     const [x, y] = [X(n.where[0]), Y(n.where[1])], r = i === picked ? 14 : 10;
-    g.fillStyle = css(n.level === 'Broken' ? '--bad' : n.level === 'Look at' ? '--look' : '--lost');
+    g.fillStyle = css(levels[n.level][1]);
     g.strokeStyle = css('--card'); g.lineWidth = 2; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.stroke();
     g.fillStyle = css('--card'); g.font = `600 ${i === picked ? 13 : 11}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(i + 1, x, y + .5); g.textAlign = 'start'; g.textBaseline = 'alphabetic';
   });

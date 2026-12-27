@@ -21,6 +21,9 @@ static unsafe class Matrix
 	[DllImport( Library )]
 	static extern int BLASSetThreading( int threading );
 
+	/// <summary>Whether it's been asked to do without any special hardware, here and on the card.</summary>
+	public static bool Plain => Environment.GetEnvironmentVariable( "SANDBRAIN_PLAIN" ) == "1";
+
 	// The setting belongs to each thread. Training already runs one job per core
 	[ThreadStatic] static bool ready;
 
@@ -29,7 +32,7 @@ static unsafe class Matrix
 
 	static bool Find()
 	{
-		if ( !OperatingSystem.IsMacOS() || Environment.GetEnvironmentVariable( "SANDBRAIN_PLAIN" ) == "1" )
+		if ( !OperatingSystem.IsMacOS() || Plain )
 			return false;
 		try { return BLASSetThreading( SingleThreaded ) == 0; }
 		catch ( Exception e ) when ( e is DllNotFoundException or EntryPointNotFoundException ) { return false; }

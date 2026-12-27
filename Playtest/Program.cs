@@ -27,8 +27,9 @@ var options = new Options( args, $"""
 	""" );
 return options.Try( () =>
 {
-	var (name, minutes, mode) = (Path.GetFileNameWithoutExtension( options.Project ), options.Number( "minutes", 10 ), options["mode", "guided"]);
-	var copy = new Copy( options.Project, Path.Combine( Path.GetTempPath(), "sandbrain-playtest", name ) );
+	var (name, minutes) = (Path.GetFileNameWithoutExtension( options.Project ), options.Number( "minutes", 10 ));
+	var temp = Path.Combine( Path.GetTempPath(), "sandbrain-playtest" );
+	var copy = new Copy( options.Project, Path.Combine( temp, name ) );
 	Console.WriteLine( $"Playing {copy.Title} in {options.Count} games at once. It uses these buttons: {string.Join( ", ", copy.Buttons.Select( b => b.Name ) )}" );
 
 	// One scene after another, going on to any that players find their way to if they're all wanted
@@ -49,12 +50,13 @@ return options.Try( () =>
 		if ( scene == "" ) scene = games.StartupScene;
 		if ( oneOfMany ) Console.WriteLine( $"\n=== {scene} ===" );
 		var report = new Report( copy.Title, scene );
-		File.WriteAllText( Path.Combine( games.Post, "playtest.json" ), JsonSerializer.Serialize( new TesterSettings
-		{
-			Player = options["player", null], Seconds = options.Number( "play", 240f ), Buttons = copy.Buttons.ToArray(), Types = copy.Types.ToArray(), Readers = copy.Readers.ToArray(), Mode = mode
-		} ) );
+		var tester = new TesterSettings { Player = options["player", null], Buttons = copy.Buttons.ToArray(), Types = copy.Types.ToArray(), Readers = copy.Readers.ToArray() };
+		(tester.Seconds, tester.Mode) = (options.Number( "play", tester.Seconds ), options["mode", tester.Mode]);
+		File.WriteAllText( Path.Combine( games.Post, Mail.Settings ), JsonSerializer.Serialize( tester ) );
 		var since = DateTime.UtcNow;
-		games.Start( options.Count, new PracticeSettings { Scene = scene, Copies = 1, Frame = options.Number( "frame", 0.02f ), Playtest = true } );
+		var settings = new PracticeSettings { Scene = scene, Copies = 1, Playtest = true };
+		settings.Frame = options.Number( "frame", settings.Frame );
+		games.Start( options.Count, settings );
 
 		var clock = Stopwatch.StartNew();
 		double? began = null;
@@ -82,14 +84,15 @@ return options.Try( () =>
 			if ( !found ) Thread.Sleep( 10 );
 		}
 
-		var file = Path.GetFullPath( options["report", Path.Combine( Path.GetTempPath(), "sandbrain-playtest", $"{name}.html" )] );
+		var file = Path.GetFullPath( options["report", Path.Combine( temp, $"{name}.html" )] );
 		if ( oneOfMany ) file = Path.Combine( Path.GetDirectoryName( file ), $"{Path.GetFileNameWithoutExtension( file )}-{Path.ChangeExtension( scene, null ).Replace( '/', '-' )}.html" );
 		report.ReadErrors( Path.Combine( options.Engine, "logs" ), since, games.Logs, copy.Files );
 		Console.WriteLine();
 		if ( wrong is not null ) Console.WriteLine( "It was cut short, so this is only what was found before that." );
 		Console.WriteLine( report.Write( file, clock.Elapsed.TotalMinutes - (began ?? 0) ) );
-		if ( report.LedTo.ToArray() is { Length: > 0 } led ) Console.WriteLine( $"There's a way from here to {string.Join( ", ", led )}" );
+		var led = report.LedTo.ToArray();
+		if ( led.Length > 0 ) Console.WriteLine( $"There's a way from here to {string.Join( ", ", led )}" );
 		Console.WriteLine( $"The whole report, with maps: {file}" );
-		return (scene, report.LedTo.ToArray());
+		return (scene, led);
 	}
 } );

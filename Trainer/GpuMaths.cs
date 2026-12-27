@@ -120,12 +120,6 @@ sealed partial class GpuMaths : Maths
 		} ), (Gpu.Up( remembers ) / Tile, stretches, 1), pieces, remembered.Address, policy.Remembered.Address );
 	}
 
-	/// <summary>See how good things looked. That works from just what the player does: what they see, or what's on their mind if they've a memory.</summary>
-	void Judge( Gpu.List list, int rows )
-	{
-		value.Forward( list, rows, 1 );
-	}
-
 	/// <summary>Go through some stretches with the networks as they are now. It notes what was remembered at the start of each, and how good things looked at every moment.</summary>
 	/// <param name="keeps">Whether what they remember at the end is kept for the next time.</param>
 	void Look( Gpu.List list, ulong pieces, int players, int moments, bool keeps )
@@ -134,7 +128,7 @@ sealed partial class GpuMaths : Maths
 		Remember( list, pieces, 3, players, moments, 0, true );
 		if ( remembers > 0 || keeps ) policy.Forward( list, players, moments );
 		if ( keeps ) Remember( list, pieces, 2, players, moments, moments, true );
-		Judge( list, players * moments );
+		value.Forward( list, players * moments, 1 );
 		list.Run( gpu.Program( "values", 5, Tile, k =>
 		{
 			var n = k.Group( 0 ) * Tile + k.Index;
@@ -219,7 +213,7 @@ sealed partial class GpuMaths : Maths
 		void Improve( Gpu.List list )
 		{
 			policy.Step( list, 1f / count, onlyJudge ? 0f : aim.Rate );
-			value.Step( list, 1f / count, aim.Rate * 2f );
+			value.Step( list, 1f / count, aim.Rate * Network.JudgePace );
 		}
 		Start( table, ( list, pieces ) =>
 		{
@@ -228,7 +222,7 @@ sealed partial class GpuMaths : Maths
 				var (some, rows) = (Math.Min( side, left ), Math.Min( side, left ) * along);
 				Fetch( list, pieces, some, along );
 				policy.Forward( list, some, along );
-				Judge( list, rows );
+				value.Forward( list, rows, 1 );
 				list.Run( gpu.Program( ("correct", this, importance != null), 15, Tile, Correct ), (rows / Tile, 1, 1), pieces, choices.Address, logChances.Address, advantages.Address, returns.Address, policy.Row( policy.Out ), value.Row( value.Out ),
 					policy.Wrong( policy.Out ), value.Wrong( value.Out ), found.Address, Gpu.Number( aim.Average ), Gpu.Number( aim.Deviation ), Gpu.Number( aim.Exploration ), (ulong)some, expected.Address );
 
@@ -263,13 +257,12 @@ sealed partial class GpuMaths : Maths
 		for ( var g = 0; g < groups.Length; g++ )
 		{
 			var mine = Enumerable.Range( groupStart[g], groups[g] ).ToArray();
-			var (best, did) = (mine.Select( o => scores[o] ).Aggregate( ( a, b ) => a.Max( b ) ), k.Load( "u8", k.Given( 1 ), row * groups.Length + g ).As( "u32" ));
-			foreach ( var o in mine ) p[o] = (scores[o] - best).Exp;
-			var total = mine.Select( o => p[o] ).Aggregate( ( a, b ) => a + b );
+			var did = k.Load( "u8", k.Given( 1 ), row * groups.Length + g ).As( "u32" );
+			var (best, likely, total) = Softmax( mine.Select( o => scores[o] ).ToArray() );
 			var (less, entropy) = (total.Log, zero);
-			foreach ( var o in mine )
+			foreach ( var (at, o) in mine.Index() )
 			{
-				(p[o], logs[o], chosen[o]) = (p[o] / total, scores[o] - best - less, did.Is( o - groupStart[g] ));
+				(p[o], logs[o], chosen[o]) = (likely[at] / total, scores[o] - best - less, did.Is( o - groupStart[g] ));
 				entropy -= p[o] * logs[o];
 				if ( g == ppo.Guess ) guessed += chosen[o].Or( logs[o], zero ); else if ( g > ppo.Guess ) second += chosen[o].Or( logs[o], zero ); else now += chosen[o].Or( logs[o], zero );
 			}

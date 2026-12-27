@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 
 /// <summary>
 /// Two-a-side football where everything is physics: the players are pushed about by forces, and the

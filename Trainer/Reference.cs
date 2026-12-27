@@ -54,9 +54,7 @@ sealed partial class GpuMaths
 				if ( retention[g] == 0f ) continue;
 				var logits = Enumerable.Range( groupStart[g], groups[g] )
 					.Select( o => k.Load( "f16", k.Given( 0 ), from + o ).As( "f32" ) ).ToArray();
-				var highest = logits.Aggregate( ( a, b ) => a.Max( b ) );
-				var mass = logits.Select( v => (v - highest).Exp ).ToArray();
-				var total = mass.Aggregate( ( a, b ) => a + b );
+				var (_, mass, total) = Softmax( logits );
 				for ( int o = 0; o < mass.Length; o++ )
 					k.Store( k.Given( 1 ), at + positions[g] + o, (mass[o] / total).As( "f16" ) );
 			}

@@ -31,7 +31,7 @@ internal sealed class Playtest : Practice.ITester
 
 	internal static void Begin()
 	{
-		if ( Current is not null || !Application.IsHeadless || FileSystem.Data.ReadJsonOrDefault<TesterSettings>( "sandbrain/playtest.json" ) is not { } options )
+		if ( Current is not null || !Application.IsHeadless || FileSystem.Data.ReadJsonOrDefault<TesterSettings>( $"{Protocol.Folder}/{Mail.Settings}" ) is not { } options )
 			return;
 		Practice.Tester = Current = new Playtest( options );
 	}
@@ -70,7 +70,7 @@ internal sealed class Playtest : Practice.ITester
 			(Ground.Radius, Ground.Height, Ground.JumpHeight) = (controller.BodyRadius, controller.BodyHeight, MathF.Max( 18f, controller.JumpSpeed * controller.JumpSpeed / (2f * MathF.Max( 1f, scene.PhysicsWorld.Gravity.Length )) - 4f ));
 		Ground.Explore( scene, feet );
 		if ( !again )
-			Post( "place", new PlaceSent
+			Post( Mail.Place, new PlaceSent
 			{
 				Start = [feet.x, feet.y, feet.z],
 				Player = Play.Player.Name,
@@ -85,9 +85,9 @@ internal sealed class Playtest : Practice.ITester
 	{
 		plays++;
 		var spots = Ground?.Spots ?? new();
-		Post( "play", new PlaySent
+		Post( Mail.Play, new PlaySent
 		{
-			Time = Play.Time, Problems = Play.Problems, Happened = Play.Happened, Began = Play.Began, Falls = Play.Falls, Finish = Play.Finish,
+			Time = Play.Time, Problems = Play.Problems, Happened = Play.Happened, Began = Play.Began, Finish = Play.Finish,
 			Been = Play.Been.Select( b => new[] { b.Key.Number, MathF.Round( b.Value, 1 ) } ).ToArray(),
 			CouldBe = plays % 5 == 1 ? Facts.CouldBe().Distinct().ToArray() : [],
 			NewMap = sentSpots == 0,
@@ -100,10 +100,9 @@ internal sealed class Playtest : Practice.ITester
 	void Post( string kind, object what )
 	{
 		var words = Encoding.UTF8.GetBytes( Json.Serialize( what ) );
-		var bytes = new byte[words.Length + 4];
-		BitConverter.TryWriteBytes( bytes.AsSpan( 0, 4 ), bytes.Length );
-		words.CopyTo( bytes, 4 );
-		FileSystem.Data.WriteAllBytes( $"sandbrain/{kind}_{me}_{sent++}.bin", bytes );
+		using var p = new Parcel();
+		p.Pass( words, words.Length );
+		FileSystem.Data.WriteAllBytes( $"{Protocol.Folder}/{kind}_{me}_{sent++}.bin", p.Seal() );
 	}
 }
 

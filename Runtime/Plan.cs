@@ -173,6 +173,9 @@ public sealed class Plan
 	/// <summary>How many numbers a key has, and a note, and how many it takes to say what to do with a page.</summary>
 	const int Width = 16, Orders = Width * 3 + 2;
 
+	/// <summary>The least that <see cref="Op.Norm"/> and <see cref="Op.Unit"/> take numbers to differ by, so that nothing's divided by zero.</summary>
+	internal const float NormFloor = 1e-6f;
+
 	/// <summary>How many steps the longest memories last to begin with.</summary>
 	internal const float Longest = 1024f;
 
@@ -214,6 +217,12 @@ public sealed class Plan
 	internal int[] SumSizes => Arrange().sumSizes;
 	int[] sumSizes;
 	internal (int From, int To)[] Layers => Arrange().layers;
+
+	/// <summary>Where a layer's weights and biases start among all of them. Past the last layer, that's how many there are.</summary>
+	internal int Start( int layer ) => Layers.Take( layer ).Sum( l => (l.From + 1) * l.To );
+
+	/// <summary>Whether it thinks just as another one does.</summary>
+	internal bool Same( Plan other ) => this == other || ToString() == other.ToString();
 	int[] rows;
 	(int, int)[] layers;
 
@@ -322,7 +331,7 @@ public sealed class Plan
 		sumSizes = new int[use];
 		foreach ( var part in all )
 			foreach ( var s in part )
-				if ( s.Starts ) sumSizes[s.Use] = (s.To.Length + 15) / 16 * 4;
+				if ( s.Starts ) sumSizes[s.Use] = Fast.Room( s.To.Length );
 		steps = all.Select( x => x.ToArray() ).ToArray();
 		return this;
 	}

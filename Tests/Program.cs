@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Sandbrain;
+using static Test;
 
 var failed = false;
 // What's wrong with something, in its own words
@@ -12,8 +13,7 @@ void Check( string name, bool ok, string detail ) { failed |= !ok; Console.Write
 
 var random = new Random( 4 );
 int[] sizes = [50, 33, 17, 11];
-float[] Some( int count, int zeros = 0 ) => Enumerable.Range( 0, count ).Select( _ => random.Next( 100 ) < zeros ? 0f : random.NextSingle() * 2f - 1f ).ToArray();
-double Apart( float[] a, float[] b ) => a.Zip( b, ( x, y ) => Math.Abs( x - y ) ).Max();
+float[] Some( int count, int zeros = 0 ) => Enumerable.Range( 0, count ).Select( _ => random.Next( 100 ) < zeros ? 0f : Signed( random ) ).ToArray();
 
 // Against the simplest possible version
 float[] Simple( float[] w, float[] x )
@@ -82,10 +82,8 @@ Check( "huge inputs don't overflow", one.Think().All( float.IsFinite ), "all out
 	fast.Backward( tape, players, steps, fresh ); double wrong = 0, total = 0; var measured = 0;
 	for ( var c = 0; c < nudges; c++ )
 	{
-		var i = random.Next( fast.Parameters.Length ); var was = fast.Parameters[i];
-		double Nudged( float by ) { fast.Parameters[i] = was + by; return Loss(); }
-		double Slope( float by ) => (Nudged( by ) - Nudged( -by )) / (2.0 * by);
-		var (slope, closer) = (Slope( 0.004f ), Slope( 0.002f )); fast.Parameters[i] = was;
+		var i = random.Next( fast.Parameters.Length );
+		var (slope, closer) = (Slope( fast.Parameters, i, 0.004f, Loss ), Slope( fast.Parameters, i, 0.002f, Loss ));
 		if ( Math.Abs( slope - closer ) > 0.02 * Math.Abs( slope ) + 1e-3 ) continue; // It bends too sharply there to be measured
 		measured++;
 		wrong += (slope - tape.Gradient[i]) * (slope - tape.Gradient[i]); total += slope * slope;
@@ -207,7 +205,7 @@ string noCard = null; try { Gpu.Find().Dispose(); } catch ( PlatformNotSupported
 	// Only one thread helps, because what threads add up between them depends a little on who does what
 	float[][] Taught( Plan plan, bool graphics, bool exact, bool saturate = false )
 	{
-		Environment.SetEnvironmentVariable( "SANDBRAIN_EXACT", exact ? "1" : "0" ); var luck = new Random( 3 ); float[] Any( int count ) => Enumerable.Range( 0, count ).Select( _ => luck.NextSingle() * 2f - 1f ).ToArray();
+		Environment.SetEnvironmentVariable( "SANDBRAIN_EXACT", exact ? "1" : "0" ); var luck = new Random( 3 ); float[] Any( int count ) => Signed( luck, count );
 		var ppo = new Ppo( new Kind { Sees = [plan.Seen.Length], Decides = [plan.Out.Length - 2, 2], Plan = plan }, 5 ); float[][] found = null; ppo.Peek = all => found ??= all;
 		if ( saturate )
 		{
@@ -268,13 +266,13 @@ if ( noCard is null )
 	for ( var who = 0; who < players; who++ )
 		for ( var (t, next, running) = (steps - 1, all.Values[who * each + steps], 0f); t >= 0; t-- )
 		{
-			var (row, look) = (who * each + t, steps + t); var r = all.Choices[row * 2] - all.Choices[row * 2 + 1] * 0.5f + who % 3; if ( (look + 1 + who) % 5 == 0 ) next = running = 0f;
+			var (row, look) = (who * each + t, steps + t); var r = Dials.Reward( all.Choices[row * 2], all.Choices[row * 2 + 1], who ); if ( Dials.Ends( look + 1, who ) ) next = running = 0f;
 			running = r + 0.9f * next - all.Values[row] + 0.9f * 0.95f * running; next = all.Values[row]; got += r; options += Math.Exp( -all.LogChances[row] );
-			astray = new[] { astray, Math.Abs( running - all.Advantages[row] ), Math.Abs( running + next - all.Returns[row] ), all.Fresh[row] == ((look + who) % 5 == 0) ? 0 : 1, Enumerable.Range( 0, Dials.Seen ).Max( n => Math.Abs( all.Seen[row * Dials.Seen + n] - Dials.At( n, who, look ) ) ) }.Max();
+			astray = new[] { astray, Math.Abs( running - all.Advantages[row] ), Math.Abs( running + next - all.Returns[row] ), all.Fresh[row] == Dials.Ends( look, who ) ? 0 : 1, Enumerable.Range( 0, Dials.Seen ).Max( n => Math.Abs( all.Seen[row * Dials.Seen + n] - Dials.At( n, who, look ) ) ) }.Max();
 		}
 	var pieces = Enumerable.Range( 0, players * 2 ).Select( n => new Piece( n / 2 * each + n % 2 * 16, 16, n ) ).ToArray(); float[][] a = null, b = null; (ppo.Peek, twin.Peek) = (x => a = x, x => b = x);
 	foreach ( var maths in new Maths[] { card, plain } ) maths.Learn( pieces, new Aim( average, deviation, 0.01f, 0.001f ) );
-	var (off, moved) = (a.Zip( b, Apart ).Max(), card.Finish().Moved); (options, got) = (options / (players * steps), got / (players * steps));
+	var (off, moved) = (a.Zip( b, ( x, y ) => Apart( x, y ) ).Max(), card.Finish().Moved); (options, got) = (options / (players * steps), got / (players * steps));
 	Check( "a game that's on the card as well is practised right", astray < 0.02 && off < 0.02 && Math.Abs( moved ) < 1e-4 && Math.Abs( options - 6 ) < 0.2 && Math.Abs( got - reward ) < 1e-4, $"{players} players, off by {astray:0.0e+0} in what they did and {off:0.0e+0} in what they learn from it, and they chose as if there were {options:0.00} options of 6" );
 }
 
@@ -365,15 +363,20 @@ static Plan Anything( Random random )
 sealed class Dials : ICardWorld
 {
 	public ulong Enabled { get; set; }
+	public ulong Afresh { get; set; }
 	public const int Many = 1000, Seen = 5; readonly Gpu gpu; readonly Gpu.Memory sees, ended, chosen, rewards; int look;
-	public int Players => Many; public int Apart => Many; public ulong Sees => sees.Address; public ulong Afresh => ended.Address; public ulong Ended => ended.Address; public ulong Chosen => chosen.Address; public ulong Rewards => rewards.Address;
+	public int Players => Many; public int Apart => Many; public ulong Sees => sees.Address; public ulong Ended => ended.Address; public ulong Chosen => chosen.Address; public ulong Rewards => rewards.Address;
 	public static float At( int n, int p, int look ) => (n * 5 + p * 3 + look * 7) % 11 / 8f - 0.5f;
-	public Dials( Gpu gpu ) { this.gpu = gpu; (sees, ended, chosen, rewards) = (gpu.Card( Many * Seen * 4 ), gpu.Card( Many * 4 ), gpu.Card( Many * 8 ), gpu.Card( Many * 4 )); var list = gpu.New(); Show( list ); list.Start(); }
+	// What a choice pays and when a player starts afresh. The shader in Show works out the same from these numbers
+	const int Period = 5, Bonuses = 3; const float Price = 0.5f;
+	public static float Reward( int first, int second, int p ) => first - second * Price + p % Bonuses;
+	public static bool Ends( int look, int p ) => (look + p) % Period == 0;
+	public Dials( Gpu gpu ) { this.gpu = gpu; (sees, ended, chosen, rewards) = (gpu.Card( Many * Seen * 4 ), gpu.Card( Many * 4 ), gpu.Card( Many * 8 ), gpu.Card( Many * 4 )); Afresh = ended.Address; var list = gpu.New(); Show( list ); list.Start(); }
 	void Show( Gpu.List list ) => list.Run( gpu.Program( "show", 5, 1, k =>
 	{
 		var (p, now) = (k.Group( 0 ), k.Given( 4 ).As( "u32" )); 
 		for ( var n = 0; n < Seen; n++ ) k.Store( k.Given( 0 ), p + (double)(n * Many), ((p * 3 + now * 7 + (double)(n * 5)) % 11).As( "f32" ) / 8 + -0.5 );
-		k.Store( k.Given( 1 ), p, ((now + p) % 5).Is( 0 ).Or( k.Const( "f32", 1 ), k.Const( "f32", 0 ) ) ); k.Store( k.Given( 3 ), p, k.Read( 2, p ) + k.Read( 2, p + (double)Many ) * -0.5 + (p % 3).As( "f32" ) );
+		k.Store( k.Given( 1 ), p, ((now + p) % Period).Is( 0 ).Or( k.Const( "f32", 1 ), k.Const( "f32", 0 ) ) ); k.Store( k.Given( 3 ), p, k.Read( 2, p ) + k.Read( 2, p + (double)Many ) * -Price + (p % Bonuses).As( "f32" ) );
 	} ), (Many, 1, 1), sees.Address, ended.Address, chosen.Address, rewards.Address, (ulong)look );
 	public void Step( Gpu.List list ) { look++; Show( list ); }
 }

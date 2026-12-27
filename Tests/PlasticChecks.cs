@@ -1,19 +1,19 @@
 using System;
 using System.Linq;
 using Sandbrain;
+using static Test;
 
 static class PlasticChecks
 {
 	public static void Run( Action<string, bool, string> check )
 	{
 		var rng = new Random( 90907 );
-		Kind KindOf( int h, int l, int cells, bool plastic = true, bool writes = false ) => new()
+		Kind KindOf( int h, int l, int cells, bool plastic = true, bool writes = false, int outputs = 7 ) => new()
 		{
 			Name = "spec", Rules = "r", Sees = [14], Decides = [2, 2, 3], Hidden = [h, l], Memory = cells,
-			Plan = plastic ? Plastic.Programmed( 14, h, l, cells, 7, 0f, writes ) : Temporal.Feedback( 14, h, l, cells, 7 )
+			Plan = plastic ? Plastic.Programmed( 14, h, l, cells, outputs, 0f, writes ) : Temporal.Feedback( 14, h, l, cells, outputs )
 		};
-		float Draw() => 2f * rng.NextSingle() - 1;
-		float[] Values( int length ) => Enumerable.Range( 0, length ).Select( _ => Draw() ).ToArray();
+		float[] Values( int length ) => Signed( rng, length );
 		var normal = Values( 16 + 8 * 2 );
 		var direction = Values( 7 );
 		const float intercept = .15f;
@@ -54,15 +54,15 @@ static class PlasticChecks
 			var left = new Thinker( before.ForGame() ); var right = new Thinker( restored.ForGame() );
 			var v0 = new Thinker( new NeuralNet( before.value.Plan, before.value.Parameters ) );
 			var v1 = new Thinker( new NeuralNet( restored.value.Plan, restored.value.Parameters ) );
-			float worst = 0;
+			double worst = 0;
 			for ( int n = 0; n < 80; n++ )
 			{
 				Values( 14 ).CopyTo( left.Input, 0 ); left.Input.CopyTo( right.Input, 0 );
 				var x = left.Think(); var y = right.Think();
-				for ( int k = 0; k < x.Length; k++ ) worst = Math.Max( worst, Math.Abs( x[k] - y[k] ) );
-				for ( int k = 0; k < 8; k++ ) worst = Math.Max( worst, Math.Abs( left.Remembered[k] - right.Remembered[k] ) );
+				worst = Math.Max( worst, Apart( x, y ) );
+				worst = Math.Max( worst, Apart( left.Remembered.AsSpan( 0, 8 ), right.Remembered.AsSpan( 0, 8 ) ) );
 				left.OnItsMind.CopyTo( v0.Input ); right.OnItsMind.CopyTo( v1.Input );
-				worst = Math.Max( worst, Math.Abs( v0.Think()[0] - v1.Think()[0] ) );
+				worst = Math.Max( worst, Apart( v0.Think(), v1.Think() ) );
 			}
 			bool moments = true;
 			foreach ( var (src, dst) in new[] { (before.value, restored.value), (before.policy, restored.policy) } )
@@ -73,8 +73,8 @@ static class PlasticChecks
 				}
 			check( "wider recurrent policy preserves decisions, critic, carry and moments", moments && worst < 1e-5f, $"modulated start {dynamic}, writes {writes} to {add}, max discrepancy {worst:g4}" );
 		}
-		var combo = new Kind { Sees = [14], Decides = [4, 1, 3], Hidden = [32, 16], Rules = "r", Name = "spec",
-			Plan = Plastic.Programmed( 14, 32, 16, 8, 8 ) };
+		var combo = KindOf( 32, 16, 8, outputs: 8 );
+		combo.Decides = [4, 1, 3];
 		int[][] rows = [[0,2],[1,2],[0,3],[1,3],[],[4],[5],[6]];
 		var expanded = new Thinker( Ppo.GrowFeedback( student.Keep(), combo, 3, logits: rows ).ForGame() );
 		var original = new Thinker( actor ); float err = 0;
@@ -106,21 +106,14 @@ static class PlasticChecks
 		var extra = Ppo.GrowFeedback( student.Keep(), KindOf( 64, 32, 8 ), 427, encoder: feed.ForGame() );
 		var parallel = new Thinker( extra.ForGame() );
 		var retained = new Thinker( student.ForGame() );
-		float peak = 0, mismatch = 0;
-		static float Delta( ReadOnlySpan<float> a, ReadOnlySpan<float> b )
-		{
-			if ( a.Length != b.Length ) return float.PositiveInfinity;
-			float biggest = 0;
-			for ( int i = 0; i < a.Length; i++ ) biggest = Math.Max( biggest, Math.Abs( a[i] - b[i] ) );
-			return biggest;
-		}
+		double peak = 0, mismatch = 0;
 		for ( int t = 0; t < 48; t++ )
 		{
 			Values( 14 ).CopyTo( sourceHead.Input, 0 );
 			foreach ( var destination in new[] { newHead, parallel, retained } ) sourceHead.Input.CopyTo( destination.Input, 0 );
-			peak = Math.Max( peak, Delta( sourceHead.Think(), newHead.Think() ) );
-			mismatch = Math.Max( mismatch, Delta( parallel.Think(), retained.Think() ) );
-			mismatch = Math.Max( mismatch, Delta( parallel.OnItsMind[16..32], sourceHead.OnItsMind ) );
+			peak = Math.Max( peak, Apart( sourceHead.Think(), newHead.Think() ) );
+			mismatch = Math.Max( mismatch, Apart( parallel.Think(), retained.Think() ) );
+			mismatch = Math.Max( mismatch, Apart( parallel.OnItsMind[16..32], sourceHead.OnItsMind ) );
 		}
 		check( "adding memory preserves a feedforward policy and starts a fresh critic only when requested",
 			protectedValue && peak < 1e-6f && newHead.Remembered.Any( x => Math.Abs( x ) > 1e-6f ) && upgraded.Notes.ContainsKey( "fresh value" ), $"max error {peak:g4}" );

@@ -47,7 +47,8 @@ sealed class QuickFolder : IDisposable
 	public static void ClearUp( string folder, string note )
 	{
 		if ( !File.Exists( note ) ) return;
-		var (device, place) = (File.ReadAllLines( note )[0], File.ReadAllLines( note ).ElementAtOrDefault( 1 ));
+		var lines = File.ReadAllLines( note );
+		var (device, place) = (lines[0], lines.ElementAtOrDefault( 1 ));
 
 		// After a restart, that could be the number of somebody's own disk, or one that another practice is using
 		if ( !OperatingSystem.IsMacOS() || IsOurs() ) new QuickFolder( folder, note, device ).Dispose();

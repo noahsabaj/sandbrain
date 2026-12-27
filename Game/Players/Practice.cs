@@ -22,7 +22,6 @@ public static class Practice
 	internal static ITester Tester;
 	internal static float FrameTime => settings.Frame;
 
-	const string Folder = "sandbrain";
 	const float SliceSeconds = 0.2f;
 
 	/// <summary>Whether this game is only here for practice. Skip things like saving high scores if it is.</summary>
@@ -48,9 +47,9 @@ public static class Practice
 	{
 		if ( looked ) return false;
 		looked = true;
-		settings = FileSystem.Data.ReadJsonOrDefault<PracticeSettings>( $"{Folder}/practice.json" );
+		settings = FileSystem.Data.ReadJsonOrDefault<PracticeSettings>( $"{Protocol.Folder}/{Protocol.Settings}" );
 		if ( settings is not null )
-			Log.Info( $"s&brain: practising in {settings.Copies} copies of {settings.Scene}" );
+			Log.Info( $"{Protocol.Practising} {settings.Copies} copies of {settings.Scene}" );
 		return settings is not null;
 	}
 
@@ -101,7 +100,7 @@ public static class Practice
 			var version = SandbrainVersion.Current;
 			p.Pass( ref version );
 			kind.Pass( p );
-			FileSystem.Data.WriteAllBytes( $"{Folder}/player_{kind.Name}_{me}.bin", p.Seal() );
+			FileSystem.Data.WriteAllBytes( $"{Protocol.Folder}/{Protocol.Player}{kind.Name}_{me}.bin", p.Seal() );
 			FindNets();
 		}
 		if ( Parts.Difference( c.Kind.Sees, sees ) is { } difference ) throw new Exception( $"Two {player.BrainName}s don't see the same things: {difference}. Give them different BrainNames, or have them see the same" );
@@ -180,7 +179,7 @@ public static class Practice
 
 	// --- To the trainer and back ---
 
-	static string FileFor( Class c, int number ) => $"{Folder}/moves_{c.Kind.Name}_{me}_{number}.bin";
+	static string FileFor( Class c, int number ) => $"{Protocol.Folder}/{Protocol.Moves}{c.Kind.Name}_{me}_{number}.bin";
 
 	static void Send( Class c )
 	{
@@ -213,7 +212,7 @@ public static class Practice
 		sinceNets = 0;
 		foreach ( var c in classes.Values )
 		{
-			var path = $"{Folder}/net_{c.Kind.Name}.bin";
+			var path = $"{Protocol.Folder}/{Protocol.Net}{c.Kind.Name}.bin";
 			if ( !FileSystem.Data.FileExists( path ) || FileSystem.Data.ReadAllBytes( path ).ToArray() is not { } bytes || !Parcel.IsWhole( bytes, bytes.Length ) )
 				continue;
 			using var p = new Parcel( bytes, bytes.Length );
@@ -257,8 +256,8 @@ internal sealed class Record( Practice.Class c )
 	/// <summary>The last decision is over, and this is how it went.</summary>
 	void Close( bool ended )
 	{
-		(now.Rewards[now.Steps], now.Ended[now.Steps], now.Forgot[now.Steps]) = (reward, (byte)(ended ? 1 : 0), (byte)(forgot ? 1 : 0));
-		now.Steps++;
+		now.Forgot[now.Steps++] = (byte)(forgot ? 1 : 0);
+		now.CameTo( reward, ended, started: true );
 		(reward, open, forgot) = (0f, false, false);
 	}
 
@@ -268,7 +267,7 @@ internal sealed class Record( Practice.Class c )
 		// Nothing to go on until the trainer sends the first network
 		if ( c.Net is null )
 		{
-			var likely = (c.Kind.Habits ?? Enumerable.Repeat( 1f, c.Kind.Decides.Total )).Select( x => MathF.Log( MathF.Max( x, 1e-4f ) ) ).ToArray();
+			var likely = (c.Kind.Habits ?? Enumerable.Repeat( 1f, c.Kind.Decides.Total )).Select( Kind.Lean ).ToArray();
 			Scores.Choose( likely, c.Kind.Decides.Lengths, chosen, 1f, Game.Random );
 			reward = 0f;
 			return null;

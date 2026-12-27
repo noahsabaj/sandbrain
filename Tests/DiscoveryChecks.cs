@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Sandbrain;
+using static Test;
 
 static class DiscoveryChecks
 {
@@ -13,17 +14,14 @@ static class DiscoveryChecks
         foreach(int size in new[]{1,7,31})
         {
             const int n=5;
-            float[] RandomInput(int k)=>Enumerable.Range(0,k).Select(_=>data.NextSingle()*2-1).ToArray();
-            var x=RandomInput(2*n*size);var f=new float[x.Length/2];var adjoint=RandomInput(n);
+            var x=Signed(data,2*n*size);var f=new float[x.Length/2];var adjoint=Signed(data,n);
             float Loss(){DiscoveryFit.Summarize(x,f,n);return Rows.Dot(f.AsSpan(0,n),adjoint);}
             Loss();
             var actual=new float[x.Length];
             DiscoveryFit.QuestionDerivative(x,f,actual,adjoint.ToArray());
             for(int i=0;i<x.Length;i++)
             {
-                float original=x[i];const float step=.002f;
-                x[i]=original+step;float a=Loss();x[i]=original-step;float low=Loss();x[i]=original;
-                maximum=Math.Max(maximum,Math.Abs((a-low)/(2*step)-actual[i]));
+                maximum=Math.Max(maximum,Math.Abs(Slope(x,i,.002f,()=>Loss())-actual[i]));
             }
         }
         check("learned questions differentiate both the signal and the stopping probability",maximum<.00015,$"maximum derivative error {maximum:G4}");
@@ -43,14 +41,20 @@ static class DiscoveryChecks
         var answer=new Thinker(b);var expect=new Thinker(response);
         var code=new Thinker(encoder);var shift=new Thinker(delta);var assess=new Thinker(value);
         double difference=0,drift=0,forecast=0;
-        static double Apart(ReadOnlySpan<float> a,ReadOnlySpan<float> b)
+        // Both checks below simulate by hand. They share only how a command is written and how a step is added
+        void OneHot(Span<float> into,ReadOnlySpan<byte> command)
         {
-            if(a.Length!=b.Length)throw new InvalidOperationException();
-            double m=0;for(int i=0;i<a.Length;i++)m=Math.Max(m,Math.Abs(a[i]-b[i]));return m;
+            for(int j=0,k=0;j<command.Length;k+=heads[j%heads.Length],j++)into[k+command[j]]=1;
+        }
+        void Advance(float[] state,ReadOnlySpan<float> command)
+        {
+            state.CopyTo(shift.Input,0);command.CopyTo(shift.Input.AsSpan(state.Length));
+            var residual=shift.Think();
+            for(int i=0;i<state.Length;i++)state[i]+=residual[i];
         }
         for(int step=0;step<128;step++)
         {
-            for(int k=0;k<source.Input.Length;k++)source.Input[k]=data.NextSingle()*2-1;
+            for(int k=0;k<source.Input.Length;k++)source.Input[k]=Signed(data);
             source.Input.CopyTo(imagine.Input,0);source.Input.CopyTo(answer.Input,0);
             source.Think();imagine.Think();answer.Think();
             foreach(var trained in new[]{imagine,answer})
@@ -66,11 +70,9 @@ static class DiscoveryChecks
                 var now=start.ToArray();
                 for(int t=0;t<3;t++)
                 {
-                    Array.Clear(shift.Input);now.CopyTo(shift.Input,0);
-                    int k=16;
-                    for(int j=0;j<heads.Length;j++){shift.Input[k+actions[path][t*heads.Length+j]]=1;k+=heads[j];}
-                    shift.Think();
-                    for(int j=0;j<now.Length;j++)now[j]+=shift.Output[j];
+                    var command=new float[9];
+                    OneHot(command,actions[path].AsSpan(t*heads.Length,heads.Length));
+                    Advance(now,command);
                 }
                 now.CopyTo(assess.Input,0);
                 var y=now.Zip(start,(x,old)=>x-old).Append(assess.Think()[0]).ToArray();
@@ -84,12 +86,7 @@ static class DiscoveryChecks
         var training=DiscoveryFit.Unroll(delta,3,3);
         for(int t=0;t<actions.Length;t++)
         {
-            int word=t*training.Inputs+16;
-            for(int j=0;j<actions[t].Length;j++)
-            {
-                training.Input[word+actions[t][j]]=1;
-                word+=heads[j%heads.Length];
-            }
+            OneHot(training.Input.AsSpan(t*training.Inputs+16),actions[t]);
         }
         var measured=training.Predict(3);
         double mismatch=0;
@@ -98,10 +95,7 @@ static class DiscoveryChecks
             var state=new float[16];
             for(int t=0;t<3;t++)
             {
-                state.CopyTo(shift.Input,0);
-                Array.Copy(training.Input,path*training.Inputs+16+t*9,shift.Input,16,9);
-                var residual=shift.Think();
-                for(int i=0;i<16;i++)state[i]+=residual[i];
+                Advance(state,training.Input.AsSpan(path*training.Inputs+16+t*9,9));
                 mismatch=Math.Max(mismatch,Apart(state,measured.AsSpan((path*3+t)*16,16)));
             }
         }

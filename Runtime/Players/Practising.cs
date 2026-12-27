@@ -3,6 +3,25 @@ using System.Linq;
 
 namespace Sandbrain;
 
+/// <summary>The names by which a game and the program that runs it find each other's files. Both of them have these.</summary>
+internal static class Protocol
+{
+	/// <summary>The folder they leave things in, in the game's data.</summary>
+	public const string Folder = "sandbrain";
+
+	/// <summary>What to do: <see cref="PracticeSettings"/>.</summary>
+	public const string Settings = "practice.json";
+
+	/// <summary>Who's to learn, what they did, and the latest network for them, at the start of each file's name.</summary>
+	public const string Player = "player_", Moves = "moves_", Net = "net_";
+
+	/// <summary>What a game says in its log once it's going.</summary>
+	public const string Practising = "s&brain: practising in";
+
+	/// <summary>Where a game's networks are, among its code.</summary>
+	public const string Brains = "Sandbrain/Brains";
+}
+
 /// <summary>What the games are asked to do.</summary>
 public sealed class PracticeSettings
 {
@@ -33,7 +52,14 @@ public sealed class Kind
 	public Parts Sees = [], Decides = [];
 
 	/// <summary>The sizes of the network's hidden layers.</summary>
-	public int[] Hidden = [64, 64];
+	public int[] Hidden = UsualHidden;
+
+	/// <summary>What <see cref="Hidden"/> and <see cref="Patience"/> are for a player who doesn't say.</summary>
+	internal static int[] UsualHidden => [64, 64];
+	internal const float UsualPatience = 0.99f;
+
+	/// <summary>The score that an option starts with, to be chosen about as often as its habit says.</summary>
+	internal static float Lean( float habit ) => MathF.Log( MathF.Max( habit, 1e-4f ) );
 
 	/// <summary>How many numbers they can remember from one decision to the next, and how many pages of notes they keep, for facts that change.</summary>
 	public int Memory, Notes;
@@ -61,7 +87,7 @@ public sealed class Kind
 	{
 		string Say( string what, string difference ) => difference is null ? null : $"What they {what} has changed: {difference}";
 		return Say( "see", Parts.Difference( was.Sees, now.Sees ) ) ?? Say( "decide", Parts.Difference( was.Decides, now.Decides ) )
-			?? ($"{was.Plan}" == $"{now.Plan}" ? null : $"They used to have {was.Plan.Words}, and now it's {now.Plan.Words}");
+			?? (was.Plan.Same( now.Plan ) ? null : $"They used to have {was.Plan.Words}, and now it's {now.Plan.Words}");
 	}
 
 	public void Pass( Parcel p )

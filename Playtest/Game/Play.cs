@@ -8,7 +8,7 @@ namespace Sandbrain;
 /// <summary>One play of the game, from a fresh start, and everything that went wrong in it.</summary>
 internal sealed class Play
 {
-	public sealed class Other { public GameObject Who; public Vector3 Position, Velocity; }
+	public sealed class Other { public GameObject Who; public Vector3 Position; }
 
 	public readonly Scene Scene;
 	public readonly TesterSettings Settings;
@@ -26,7 +26,6 @@ internal sealed class Play
 	public readonly List<Problem> Problems = new();
 	public readonly Dictionary<string, float> Happened = new();
 	public readonly Dictionary<Ground.Spot, float> Been = new();
-	public int Falls { get; private set; }
 
 	/// <summary>What was already so when it started, and the spot it finished in.</summary>
 	public string[] Began { get; private set; } = [];
@@ -36,7 +35,7 @@ internal sealed class Play
 	public Vector3 Position { get; private set; }
 	public Vector3 Velocity { get; private set; }
 	public bool OnGround { get; private set; }
-	public float Height => controller.IsValid() ? controller.BodyHeight : 72f;
+	public float Height => controller.IsValid() ? controller.BodyHeight : Ground.UsualHeight;
 	public readonly List<Other> Others = new();
 
 	// What it wants to do. Directions are in the world, and turned into the game's own controls below
@@ -63,7 +62,16 @@ internal sealed class Play
 	public Play( Playtest test, Scene scene )
 	{
 		(this.test, Scene, Settings, facts) = (test, scene, test.Options, test.Facts);
-		(explorer, marker) = (new Explorer( this ), new GameObject( true, "s&brain tester" ));
+		(explorer, marker) = (new Explorer( this ), Marker());
+	}
+
+	static GameObject Marker() => new( true, "s&brain tester" );
+
+	/// <summary>Count something that happened, and when.</summary>
+	void Note( string fact )
+	{
+		facts.Seen[fact] = facts.Seen.GetValueOrDefault( fact ) + 1;
+		Happened[fact] = Time;
 	}
 
 	/// <summary>
@@ -72,10 +80,8 @@ internal sealed class Play
 	/// </summary>
 	void Leave()
 	{
-		if ( Player is null ) { marker = new GameObject( true, "s&brain tester" ); return; }
-		var to = Scene.Source?.ResourcePath ?? Scene.Name;
-		facts.Seen[PlaySent.WentTo + to] = facts.Seen.GetValueOrDefault( PlaySent.WentTo + to ) + 1;
-		Happened[PlaySent.WentTo + to] = Time;
+		if ( Player is null ) { marker = Marker(); return; }
+		Note( PlaySent.WentTo + (Scene.Source?.ResourcePath ?? Scene.Name) );
 		if ( lastUsed is not null && Time - lastUsedAt < 10f ) test.WaysOut.Add( lastUsed );
 		End();
 	}
@@ -182,8 +188,8 @@ internal sealed class Play
 		Keys.Hold( "Backward", move.x < -0.4f );
 		Keys.Hold( "Left", move.y > 0.4f );
 		Keys.Hold( "Right", move.y < -0.4f );
-		if ( runButton is not null ) Keys.Hold( runButton, Running || pressing.Button == runButton );
-		else Keys.Hold( "Run", Running || pressing.Button == "Run" );
+		var run = runButton ?? "Run";
+		Keys.Hold( run, Running || pressing.Button == run );
 	}
 
 	/// <summary>Walk this way, and look where it's going.</summary>
@@ -209,6 +215,11 @@ internal sealed class Play
 
 	// --- Finding its way ---
 
+	public static Vector3 AnyWay => Rotation.FromYaw( Game.Random.Float( 360f ) ).Forward;
+
+	/// <summary>The way from the last spot on the path to the next one, if there is one.</summary>
+	Ground.Way WayOn => path[along - 1].Ways.FirstOrDefault( w => w.To == path[along] );
+
 	/// <summary>Buttons to press here before going on: a prompt to answer, or something to try on arriving.</summary>
 	readonly Queue<string> errands = new();
 
@@ -229,7 +240,7 @@ internal sealed class Play
 	public Vector3 Guide()
 	{
 		if ( spot is null )
-			return Rotation.FromYaw( Game.Random.Float( 360f ) ).Forward;
+			return AnyWay;
 		if ( target is null || Time - targetSince > 8f + target.Far / 60f )
 			ChooseTarget();
 		if ( target == spot )
@@ -245,15 +256,15 @@ internal sealed class Play
 		if ( Time - waypointSince > 2.5f )
 		{
 			// This way isn't working
-			if ( along > 0 && along < path.Count && path[along - 1].Ways.FirstOrDefault( w => w.To == path[along] ) is { } way )
+			if ( along > 0 && along < path.Count && WayOn is { } way )
 				way.Failures++;
 			if ( target is not null ) Plan( target );
 		}
 
 		// With nowhere to go they still try to get out, or nobody would notice that they're trapped
 		if ( along >= path.Count )
-			return target is null ? Rotation.FromYaw( Game.Random.Float( 360f ) ).Forward : Vector3.Zero;
-		if ( along > 0 && OnGround && path[along - 1].Ways.FirstOrDefault( w => w.To == path[along] )?.Jump == true )
+			return target is null ? AnyWay : Vector3.Zero;
+		if ( along > 0 && OnGround && WayOn?.Jump == true )
 			Press( "Jump" );
 		return (path[along].Position - Position).WithZ( 0f ).Normal;
 	}
@@ -261,8 +272,14 @@ internal sealed class Play
 	void Plan( Ground.Spot to )
 	{
 		ground.Measure( spot );
+		if ( to.Far == float.MaxValue ) { waypointSince = Time; target.Tries++; target = null; path.Clear(); return; }
+		SetOut( to );
+	}
+
+	/// <summary>Take the path to somewhere, once it's been measured how far everywhere is.</summary>
+	void SetOut( Ground.Spot to )
+	{
 		waypointSince = Time;
-		if ( to.Far == float.MaxValue ) { target.Tries++; target = null; path.Clear(); return; }
 		Ground.PathTo( to, path );
 		along = 1;
 	}
@@ -293,10 +310,7 @@ internal sealed class Play
 			if ( worth > best ) (best, target, thing) = (worth, s, null);
 		}
 		targetSince = Time;
-		if ( target is null ) return;
-		waypointSince = Time;
-		Ground.PathTo( target, path );
-		along = 1;
+		if ( target is not null ) SetOut( target );
 	}
 
 	void Arrive()
@@ -410,8 +424,7 @@ internal sealed class Play
 		{
 			if ( !had.Add( fact ) || first ) continue;
 			var surprise = facts.Surprise( fact );
-			facts.Seen[fact] = facts.Seen.GetValueOrDefault( fact ) + 1;
-			Happened[fact] = Time;
+			Note( fact );
 			// Something may have opened
 			if ( surprise > 0.1f ) recheckAt = MathF.Max( Time + 1f, checkedAt + 10f );
 			if ( spot is not null && lastPressed is not null && Time - lastPressedAt < 2f )
@@ -470,7 +483,7 @@ internal sealed class Play
 			if ( go == Player || go.IsAncestor( Player ) || Player.IsAncestor( go ) || !facts.IsTheGames( c.GetType() ) ) continue;
 			if ( !tracked.TryGetValue( go, out var other ) ) { tracked[go] = new Other { Who = go, Position = go.WorldPosition }; continue; }
 			if ( other.Position == go.WorldPosition ) continue;
-			other.Velocity = (go.WorldPosition - other.Position) / WatchEvery;
+
 			other.Position = go.WorldPosition;
 			if ( !Others.Contains( other ) ) Others.Add( other );
 		}
@@ -487,7 +500,6 @@ internal sealed class Play
 	{
 		if ( OnGround || Velocity.z > -100f )
 		{
-			if ( fallingFor > 2.5f ) Falls++;
 			fallingFor = 0f;
 			if ( OnGround ) lastGround = Position;
 			return;
@@ -547,7 +559,7 @@ internal sealed class Play
 		for ( var i = 0; i < 8; i++ )
 		{
 			var from = Position + Vector3.Up * 20f;
-			var radius = (controller.IsValid() ? controller.BodyRadius : 16f) * 0.8f;
+			var radius = (controller.IsValid() ? controller.BodyRadius : Ground.UsualRadius) * 0.8f;
 			var tr = Scene.Trace.Box( new BBox( new Vector3( -radius, -radius, 0f ), new Vector3( radius, radius, Height - 24f ) ), from, from + Rotation.FromYaw( i * 45f ).Forward * 40f ).IgnoreGameObjectHierarchy( Player ).Run();
 			if ( !tr.Hit && !tr.StartedSolid ) return false;
 		}
