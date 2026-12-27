@@ -55,60 +55,6 @@ Check( "huge inputs don't overflow", one.Think().All( float.IsFinite ), "all out
 	Check( "one that takes in things of all sizes survives being saved", exact < 1e-5 && saved < 2e-3, $"off by {exact:0.0e+0} to begin with, and {saved:0.0e+0} after being saved" );
 }
 
-// The learning direction, against slopes measured by nudging each weight. One Adam step moves every
-// weight by about the rate, against its slope, so signs are what can be compared from outside.
-{
-	var x = Some( sizes[0] );
-	double Loss( float[] w ) { var y = Simple( w, x ); return Math.Log( y.Sum( v => Math.Exp( v ) ) ) - y[6]; }
-	var trainer = new NetTrainer( net ) { Rate = 1e-3f }; var bystander = new Thinker( net ); x.CopyTo( bystander.Input, 0 ); var before = bystander.Think().ToArray();
-	x.CopyTo( trainer.Pupil.Input, 0 ); trainer.Pupil.Think(); trainer.LearnChoices( [11], [6] ); trainer.Step();
-	var after = trainer.Net.GetParameters(); int right = 0, total = 0;
-	for ( var i = 0; i < p.Length; i += 3 )
-	{
-		double Nudged( float by ) { var w = p.ToArray(); w[i] += by; return Loss( w ); }
-		var slope = (Nudged( 0.01f ) - Nudged( -0.01f )) / 0.02;
-		if ( Math.Abs( slope ) < 2e-3 ) continue;
-		total++; if ( Math.Sign( slope ) == -Math.Sign( after[i] - p[i] ) ) right++;
-	}
-	Check( "learning goes downhill on every weight", right == total && total > 200, $"{right} of {total}" );
-	Check( "and nobody who's thinking with the old network notices", bystander.Think().SequenceEqual( before ) && net.GetParameters().SequenceEqual( p ) && !trainer.Pupil.Think().SequenceEqual( before ), "it's exactly as it was, and the pupil has changed" );
-
-	// Learning from four examples at once has to change the weights just as learning from them one by one does
-	int[] groups = [4, 7]; var (a, b) = (new NetTrainer( net ), new NetTrainer( net ));
-	for ( var round = 0; round < 5; round++ )
-	{
-		for ( var s = 0; s < 4; s++ ) { Some( sizes[0], 30 ).CopyTo( b.Pupils[s].Input, 0 ); b.Pupils[s].Input.CopyTo( a.Pupil.Input, 0 ); a.Pupil.Think(); a.LearnChoices( groups, [(byte)s, (byte)(s + round % 3)] ); }
-		Thinker.ThinkTogether( b.Pupils ); for ( var s = 0; s < 4; s++ ) b.Judge( s, groups, [(byte)s, (byte)(s + round % 3)] );
-		b.Blame( 4 ); a.Step(); b.Step();
-	}
-	var most = Apart( a.Net.GetParameters(), b.Net.GetParameters() );
-	Check( "learning from four at once is the same as one by one", most < 1e-4, $"largest difference {most:0.0e+0} after five steps of about 2e-3" );
-}
-
-// Can it pick up a habit from a few examples, then change its mind?
-{
-	var live = new LiveClassifier( new NeuralNet( [12, 32, 8], 9 ) ) { Rate = 0.01f }; var chances = new float[8];
-	float[] In( int room, float noise ) => Enumerable.Range( 0, 12 ).Select( i => i < 4 ? i == room ? 1f : 0f : random.NextSingle() * noise ).ToArray();
-	float Teach( int[] habit, int examples )
-	{
-		for ( var e = 0; e < examples; e++ ) { var room = random.Next( 4 ); live.Remember( In( room, 0.3f ), habit[room] ); live.Practise( 4 ); }
-		return Enumerable.Range( 0, 4 ).Average( room => { live.Predict( In( room, 0f ), chances ); return chances[habit[room]]; } );
-	}
-	var (first, second) = (Teach( [3, 1, 7, 0], 20 ), Teach( [5, 1, 2, 6], 25 ));
-	Check( "learns a habit from 20 examples, and changes its mind after 25 more", first > 0.7f && second > 0.6f, $"{first:P0} and then {second:P0} sure" );
-
-	// Someone who usually goes left when it's dark, and one time in five stops to look about
-	var copycat = new LiveImitator( 3, [3, 2], 24 ); var did = new byte[2];
-	for ( var i = 0; i < 1500; i++ )
-	{
-		var dark = random.Next( 2 );
-		copycat.Watch( [dark, random.NextSingle(), 1f], [(byte)(dark == 0 ? 1 : random.NextSingle() < 0.8f ? 0 : 2), (byte)(random.NextSingle() < 0.2f ? 1 : 0)] ); copycat.Practise();
-	}
-	int lefts = 0, looks = 0;
-	for ( var i = 0; i < 4000; i++ ) { copycat.Imitate( [1f, random.NextSingle(), 1f], did ); if ( did[0] == 0 ) lefts++; looks += did[1]; }
-	Check( "imitates someone, quirks and all", Math.Abs( lefts / 4000.0 - 0.8 ) < 0.08 && Math.Abs( looks / 4000.0 - 0.2 ) < 0.07, $"goes left {lefts / 40.0:0}% (they do 80%), looks about {looks / 40.0:0}% (they do 20%)" );
-}
-
 // The trainer's network against the game's own, alone and together, and its gradients against measured slopes. It's over nine steps for
 // four players, with rounds ending in the middle
 (double Apart, double Wrong, double Measured) Compare( Plan plan, int nudges )

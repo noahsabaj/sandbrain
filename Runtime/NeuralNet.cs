@@ -9,10 +9,6 @@ namespace Sandbrain;
 /// <summary>
 /// What a neural network knows: how it thinks, and all of its weights. It never changes, so any number of characters can use the same
 /// one, on any number of threads. Each of them has a <see cref="Thinker"/> of their own to think with.
-/// <para>
-/// To teach one while the game runs, use <see cref="NetTrainer"/> or <see cref="LiveClassifier"/>. They leave
-/// it as it is, and come up with a new one.
-/// </para>
 /// </summary>
 public sealed class NeuralNet
 {

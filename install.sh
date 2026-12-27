@@ -1,22 +1,22 @@
 #!/bin/sh
 # Copy s&brain into a game: ./install.sh ../my_game [parts]
-# The README says what the parts are. Without any, it's players and live.
+# The README says what the parts are. Without any, it's players.
 # The networks themselves always come. After the first time, it's the same parts again unless you say otherwise.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-ls "$1"/*.sbproj >/dev/null 2>&1 || { echo "Usage: ./install.sh <game folder with a .sbproj> [players] [live] [trainer]"; exit 1; }
+ls "$1"/*.sbproj >/dev/null 2>&1 || { echo "Usage: ./install.sh <game folder with a .sbproj> [players] [trainer]"; exit 1; }
 game=$1 code="$1/Code/Sandbrain" outside="$1/Sandbrain" parts=" "
 shift
-[ $# -gt 0 ] || set -- $(cat "$code/parts.txt" 2>/dev/null || echo players live)
+[ $# -gt 0 ] || set -- $(cat "$code/parts.txt" 2>/dev/null || echo players)
 
 has() { case "$parts" in *" $1 "*) ;; *) return 1 ;; esac; }
 add() { for p in "$@"; do has "$p" || parts="$parts$p "; done; }
 for p in "$@"; do
 	case $p in
 		core) ;;
-		players | live | trainer) add $p ;;
-		senses | voices) echo "s&brain has no $p any more. The last version with them is 0.5.0" ;;
-		*) echo "There's no part called $p. There's players, live and trainer"; exit 1 ;;
+		players | trainer) add $p ;;
+		senses | voices | live) echo "s&brain has no $p any more. The last version with that is 0.5.0" ;;
+		*) echo "There's no part called $p. There's players and trainer"; exit 1 ;;
 	esac
 done
 
@@ -35,11 +35,10 @@ list=$code
 mkdir -p "$code"
 put "$code" "$here"/Runtime/*.cs "$here/LICENSE"
 put "$code/Game" "$here"/Game/*.cs
-for part in Players Live; do
-	has "$(echo $part | tr PL pl)" || continue
-	if [ -d "$here/Runtime/$part" ]; then put "$code" "$here/Runtime/$part"/*.cs; fi
-	if [ -d "$here/Game/$part" ]; then put "$code/Game" "$here/Game/$part"/*.cs; fi
-done
+if has players; then
+	put "$code" "$here"/Runtime/Players/*.cs
+	put "$code/Game" "$here"/Game/Players/*.cs
+fi
 if has trainer; then
 	list=$outside
 	put "$outside" "$here"/Trainer/*.cs "$here"/Trainer/Sandbrain.props

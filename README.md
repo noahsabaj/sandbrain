@@ -5,8 +5,6 @@ Neural networks for [s&box](https://sbox.game) games, in plain C# with nothing t
 - **Playtesters.** Point it at your game and get a report of what's broken, where people get stuck and
   what nobody ever finds. There's nothing to add to your game first.
 - **Opponents.** The same trained players work as bots inside the game.
-- **Things that learn while you play.** A creature that works out where you like to hide, or a double
-  that moves the way you do.
 
 **Players learn in your real game.** There's no copy of the rules to write and nothing to keep in step
 with it. s&brain starts your game several times without a window, runs it as fast as it will go, and
@@ -232,18 +230,6 @@ These all came from teaching cars and pedestrians to share a road.
 You need the .NET 11 SDK, and an s&box that includes `sbox-server`. Your players' saved data is put away
 during practice and brought back afterwards.
 
-## Learn from the person playing
-
-This happens inside the game, while they play, with only what s&box allows in game code:
-
-    var memory = new LiveClassifier( new NeuralNet( [inputs, 32, choices], seed: 1 ) );
-    memory.Remember( whatItSaw, whatHappened );
-    memory.Practise( 4 );
-    memory.Predict( whatItSeesNow, chances );
-
-`LiveClassifier` learns which of several things happens next, such as where somebody will hide.
-`LiveImitator` watches someone and learns to behave like them.
-
 ## If the real game isn't fast enough
 
 Real games are slower to learn from than bare rules. On an M5 Pro, twelve games at once with `frame=0.1` make 185,000
@@ -278,7 +264,7 @@ Windows, or on a card from AMD or Intel.
 
 | Folder | |
 |---|---|
-| `Runtime/` | The networks, in plain C# with no s&box in it. In folders of their own: practising, and learning during play |
+| `Runtime/` | The networks, in plain C# with no s&box in it. In a folder of its own: practising |
 | `Game/` | What needs s&box: finding the networks, and in a folder of its own `LearnedPlayer` |
 | `Trainer/` | PPO, for learning from millions of tries |
 | `Practice/` | The program that runs your game and teaches it |
@@ -292,7 +278,6 @@ which parts you want, and it remembers for next time:
 |---|---|
 | `core` | Only the networks: thinking, choosing and remembering |
 | `players` | `LearnedPlayer`, and practice |
-| `live` | Learning from the person playing |
 | `trainer` | For a program of your own that teaches them. It goes in `Sandbrain`, beside `Code`, where s&box doesn't compile it |
 
 It's a shell script, so on Windows run it from Git Bash or WSL.

@@ -6,6 +6,7 @@ change how things are used, and a patch (0.3.**1**) never does. After updating, 
 ## Unreleased
 
 - Senses and voices are gone: `Eyes`, `Ears`, `Skin`, `Noises`, `Throat`, `Mouth` and `RawEars`, with the parts `senses` and `voices` of `install.sh`. No game here used them any more. Tell your players what matters in `Look` instead, or stay on 0.5.0 for them.
+- Learning during play is gone: `LiveClassifier`, `LiveImitator` and `NetTrainer`, with the part `live` of `install.sh`. So are `LearnedPlayer.HasBrain` and `Senses.Erase`. Nothing used them. 0.5.0 still has them all.
 - `Babble/` is gone: nothing used it any more.
 - Allow device-side experiments to sample a rival after observing its scores. Use separate random streams for the two roles in paired simulations.
 - Support study-specific additions to the card policy gradient. A build without the optional partial method emits no extra call.

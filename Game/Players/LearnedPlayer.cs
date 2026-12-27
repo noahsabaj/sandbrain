@@ -63,9 +63,6 @@ public abstract class LearnedPlayer : Component
 	/// <summary>1 plays as well as it can. Lower makes worse choices more often. Always 1 in practice.</summary>
 	[Property, Range( 0f, 1f )] public float Skill { get; set; } = 1f;
 
-	/// <summary>Whether it has a trained network, or is practising to get one.</summary>
-	public bool HasBrain => Practice.IsOn || Brains.Find( BrainName ) is not null;
-
 	readonly Senses senses = new();
 	Record record;
 
@@ -249,9 +246,6 @@ public sealed class Senses
 			Array.Resize( ref values, Count * 2 );
 		values[Count++] = float.IsFinite( value ) ? value : 0f;
 	}
-
-	/// <summary>Blank out everything added since there were this many. For finding out how much a sense matters.</summary>
-	public void Erase( int from ) => Array.Clear( values, from, Count - from );
 
 	public void Add( string name, bool value ) => Add( name, value ? 1f : 0f );
 	public void Add( string name, Vector2 value ) { Add( name, value.x ); Add( name, value.y ); }
