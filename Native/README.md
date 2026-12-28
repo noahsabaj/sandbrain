@@ -218,3 +218,17 @@ Call `add` for each snippet under unchanged weights. Then call `apply` once to b
 The verdict requires an increase in terminal match points and a one-sided probability at most the risk budget divided by the planned number of proposals. The exact sign-flip calculation assumes independence between keys and label exchangeability within a key under the null. It flips both seats together. This protects a promotion decision on the tested distribution. Generalization still needs an untouched evaluation roster. The dynamic program is intended for panels of hundreds of independent starts.
 
 The gate can also score a model trained by another optimizer. Keep skill development separately from deployment selection when a binary score has a floor, so that a failed proposal does not erase a potentially useful training branch.
+
+## Training against a population without losing earlier abilities
+
+[Ecosystem](ecosystem.hpp) is an environment-independent scheduler. Assign each independently initialized lineage a stable integer ID. Submit one complete wave of immutable snapshots with `publish`. A snapshot supplies its family, a strictly increasing checkpoint ID, and a fixed array of skill measurements, all oriented so higher is better. Only change the population after every learner has finished the preceding wave. A single-family population is supported for control experiments.
+
+`schedule(learner, selfPairs, repeats, rng)` returns consecutive seat swaps. For each repeat the learner faces one contemporary and one retained policy from each family, including its own. Use identical initial conditions for both seats in a pair. When the source is Self, update both seats from the current learner. Otherwise freeze the opponent and mask its loss. The caller owns the actual weights, training rule, and parallel simulator.
+
+[SkillArchive](skill_archive.hpp) keeps one leader per family per skill, independently of its win rate. Measure checkpoints on a common panel. A tie retains the earliest checkpoint. The same checkpoint can lead multiple skills and gets one ticket in the sample pool. When scheduling a specialist, an earlier leader is preferred if the latest model already occupies another slot. Preserve the underlying checkpoint files independently of promotion and keep the history of measurements for replay.
+
+## Promotion across multiple opponent families
+
+[FamilyGate](family_gate.hpp) extends paired validation with a fixed set of external-to-training family IDs. Use one immutable opponent per family within a test, and put its family ID in `Competitive::Match::opponent`. Use a distinct starting key for each layout and opponent pairing, with both seats under that key. Reserve equal exposure per family. Keep fitting, proposal ranking, promotion and final evaluation on separate fixtures. The caller must ensure genuine independence of opponents and weights.
+
+A promotion needs a positive pooled gain and the same corrected significance check as the single-panel gate. It must also improve against a strict majority of registered families and regress against none. The per-family checks constrain the observed direction of change. They are not separate claims of statistical significance. A veto still consumes an attempt and reserves the keys. Only the top-level verdict may authorize promotion. Review `byFamily`, `pooledPass`, `improved` and `regressed` for the decision details. An easy panel where every model wins every game cannot distinguish improvements. Keep a separate, more demanding evaluation set.

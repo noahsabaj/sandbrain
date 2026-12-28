@@ -136,8 +136,10 @@ struct Competitive {
         const string &current() const { return champion; }
         double cutoff() const { return threshold; }
         void exclude(uint64_t key) { used.insert(key); }
+        bool passes(const Verdict &v) const { return v.child > v.parent && v.probability <= threshold; }
+        // A veto still spends a trial and reserves its validation keys.
         Verdict challenge(const string &parent, const string &child, span<const Match> a,
-                          span<const Match> b) {
+                          span<const Match> b, bool eligible = true) {
             require(remaining > 0 && parent == champion && parent != child && !child.empty(),
                     "stale proposal or exhausted budget");
             auto v = compare(a, b);
@@ -148,7 +150,7 @@ struct Competitive {
             for (const auto &m : a)
                 used.insert(m.key);
             --remaining;
-            v.accepted = v.child > v.parent && v.probability <= threshold;
+            v.accepted = eligible && passes(v);
             if (v.accepted)
                 champion = child;
             return v;
