@@ -214,51 +214,61 @@ template <class Model, int Hidden> struct Stopping {
                 "bad stopping query");
         stats = {};
         return search.optimize(b, [&](const Action &a, int &nodes) {
-            ++stats.roots;
-            auto walk = [&](auto &self, const Belief &parent, const Action &act, const Race &score, int depth,
-                            double mass, unsigned path) -> float {
-                if (depth > limit)
-                    throw std::invalid_argument("nonterminal race beyond limit");
-                ++nodes;
-                stats.maxDepth = std::max(depth, stats.maxDepth);
-                stats.length += mass;
-                float p = logistic(Model::logit(parent.s.data(), act));
-                array<Race, 2> sides{score, score};
-                array<Response, 2> branch;
-                float logits[2]{};
-                for (int j = 0; j < 2; j++) {
-                    branch[j] = child(search, parent, act, 2 * j - 1, p, depth, sides[j]);
-                    if (!branch[j].n.terminal)
-                        logits[j] = control(Site{stats.roots - 1, 2 * path + unsigned(j)}, branch[j].n.x);
-                    if (!std::isfinite(logits[j]))
-                        throw std::invalid_argument("nonfinite stopping control");
-                }
-                if (!branch[0].n.terminal && !branch[1].n.terminal) {
-                    stats.opportunities++;
-                    if (tie)
-                        logits[0] = logits[1] = (logits[0] + logits[1]) * .5f;
-                    stats.splits += (logits[0] > 0) != (logits[1] > 0);
-                    stats.onlyWin += logits[0] <= 0 && logits[1] > 0;
-                    stats.onlyLoss += logits[0] > 0 && logits[1] <= 0;
-                }
-                float q[2];
-                for (int j = 0; j < 2; j++) {
-                    auto &r = branch[j];
-                    q[j] = r.n.leaf;
-                    if (r.n.terminal)
-                        continue;
-                    if (logits[j] <= 0) {
-                        ++stats.stopped;
-                        continue;
-                    }
-                    ++stats.expanded;
-                    q[j] = self(self, r.b, search.follow(r.b), sides[j], depth + 1, mass * (j ? p : 1 - p),
-                                2 * path + unsigned(j));
-                }
-                return p * q[1] + (1 - p) * q[0];
-            };
-            return walk(walk, b, a, root, 1, 1., 1u);
+            return evaluate(search, b, a, root, limit, stats, control, tie, nodes);
         });
+    }
+    template <class Race, class Control>
+    float evaluate(const Search &search, const Belief &b, const Action &a, const Race &root, int limit,
+                   Trace &stats, Control &control, bool tie, int &nodes) const {
+        require(limit >= 1 && limit <= 16 && std::isfinite(search.radius) && search.radius > 0,
+                "invalid proposal query");
+        for (float v : a)
+            if (!std::isfinite(v))
+                throw std::invalid_argument("invalid search action");
+        ++stats.roots;
+        auto walk = [&](auto &self, const Belief &parent, const Action &act, const Race &score, int depth,
+                        double mass, unsigned path) -> float {
+            if (depth > limit)
+                throw std::invalid_argument("nonterminal race beyond limit");
+            ++nodes;
+            stats.maxDepth = std::max(depth, stats.maxDepth);
+            stats.length += mass;
+            float p = logistic(Model::logit(parent.s.data(), act));
+            array<Race, 2> sides{score, score};
+            array<Response, 2> branch;
+            float logits[2]{};
+            for (int j = 0; j < 2; j++) {
+                branch[j] = child(search, parent, act, 2 * j - 1, p, depth, sides[j]);
+                if (!branch[j].n.terminal)
+                    logits[j] = control(Site{stats.roots - 1, 2 * path + unsigned(j)}, branch[j].n.x);
+                if (!std::isfinite(logits[j]))
+                    throw std::invalid_argument("nonfinite stopping control");
+            }
+            if (!branch[0].n.terminal && !branch[1].n.terminal) {
+                stats.opportunities++;
+                if (tie)
+                    logits[0] = logits[1] = (logits[0] + logits[1]) * .5f;
+                stats.splits += (logits[0] > 0) != (logits[1] > 0);
+                stats.onlyWin += logits[0] <= 0 && logits[1] > 0;
+                stats.onlyLoss += logits[0] > 0 && logits[1] <= 0;
+            }
+            float q[2];
+            for (int j = 0; j < 2; j++) {
+                auto &r = branch[j];
+                q[j] = r.n.leaf;
+                if (r.n.terminal)
+                    continue;
+                if (logits[j] <= 0) {
+                    ++stats.stopped;
+                    continue;
+                }
+                ++stats.expanded;
+                q[j] = self(self, r.b, search.follow(r.b), sides[j], depth + 1, mass * (j ? p : 1 - p),
+                            2 * path + unsigned(j));
+            }
+            return p * q[1] + (1 - p) * q[0];
+        };
+        return walk(walk, b, a, root, 1, 1., 1u);
     }
 };
 } // namespace sb
