@@ -36,9 +36,7 @@ class PracticeLeague {
         using Key = std::pair<Cell, uint64_t>;
         std::map<Key, std::array<int, 2>> pairs;
         for (auto &g : games) {
-            require(g.opponent >= 0 && g.layout >= 0 && (g.seat == 0 || g.seat == 1) && g.points >= 0 &&
-                        g.points <= 2,
-                    "invalid practice game");
+            require(g.valid(), "invalid practice game");
             auto &v = pairs[{{g.opponent, g.layout}, g.key}][g.seat];
             require(v == 0, "duplicate seat in practice game");
             v = g.points + 1;

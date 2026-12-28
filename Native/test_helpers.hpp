@@ -31,4 +31,24 @@ template <class F> void rejects(F attempt, const char *what) {
     }
     throw std::logic_error(what);
 }
+// Supply a complete, paired panel and a function that should reject
+// malformed data. The first two rows must be opposite seats of one start.
+template <class Panel, class F> void rejectMalformedFixtures(const Panel &good, F attempt) {
+    auto trial = [&](auto edit) {
+        auto bad = good;
+        edit(bad);
+        rejects([&] { attempt(bad); }, "invalid evaluation panel accepted");
+    };
+    trial([](auto &p) { p.pop_back(); });
+    trial([](auto &p) { p.push_back(p.front()); });
+    trial([](auto &p) { p.front().points = 3; });
+    trial([](auto &p) { p.front().seat = -1; });
+    trial([](auto &p) { p.front().opponent = -1; });
+    trial([](auto &p) { p.front().layout = -1; });
+    trial([](auto &p) { p.erase(p.begin(), p.begin() + 2); });
+    trial([](auto &p) {
+        for (auto &r : p)
+            r.key += 1;
+    });
+}
 } // namespace sb::test

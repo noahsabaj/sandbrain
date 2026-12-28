@@ -2,6 +2,8 @@
 #include "package.hpp"
 #include <map>
 #include <optional>
+#include <limits>
+#include <numeric>
 #include <set>
 namespace sb {
 // A training example is one genuine intervention and two terminal
@@ -54,6 +56,9 @@ struct Competitive {
     struct Match {
         uint64_t key;
         int layout, opponent, seat, points;
+        bool valid() const {
+            return opponent >= 0 && layout >= 0 && (seat == 0 || seat == 1) && points >= 0 && points <= 2;
+        }
     };
     struct Verdict {
         int keys = 0, gains = 0, losses = 0, parent = 0, child = 0;
@@ -64,24 +69,41 @@ struct Competitive {
     // Under exchangeability of the two players within a start, each
     // nonzero paired difference has an equally likely opposite. Convolve
     // the exact signs by whole key, never independently by seat.
-    static double tail(span<const int> deltas) {
-        vector<double> mass(1, 1.);
-        int observed = 0, radius = 0;
-        for (int x : deltas) {
-            require(x >= -4 && x <= 4, "invalid cluster score");
-            if (x == 0)
-                continue;
-            int w = std::abs(x);
-            observed += x;
-            radius += w;
-            vector<double> next(mass.size() + 2 * w);
-            for (size_t j = 0; j < mass.size(); ++j) {
-                next[j] += .5 * mass[j];
-                next[j + 2 * w] += .5 * mass[j];
-            }
-            mass.swap(next);
+    // The observed sign sum or better is equivalent to selecting a
+    // subset of negative signs with at most the observed negative mass.
+    // Keep the lower tail only. A zero score contributes no random sign.
+    static double clusterTail(span<const int> deltas) {
+        int unit = 0;
+        for (int d : deltas) {
+            require(d != std::numeric_limits<int>::min(), "cluster score overflow");
+            unit = std::gcd(unit, std::abs(d));
         }
-        return std::min(1., std::accumulate(mass.begin() + observed + radius, mass.end(), 0.));
+        if (!unit)
+            return 1.;
+        size_t limit = 0;
+        for (int d : deltas)
+            if (d < 0) {
+                size_t w = size_t(-d / unit);
+                require(w < std::numeric_limits<size_t>::max() - limit, "sign distribution too large");
+                limit += w;
+            }
+        vector<double> mass(limit + 1);
+        mass[0] = 1.;
+        size_t used = 0;
+        for (int d : deltas) {
+            if (d == 0)
+                continue;
+            size_t w = size_t(std::abs(d) / unit);
+            used += std::min(w, limit - used);
+            for (size_t j = used + 1; j-- > 0;)
+                mass[j] = .5 * (mass[j] + (j >= w ? mass[j - w] : 0.));
+        }
+        return std::min(1., std::accumulate(mass.begin(), mass.end(), 0.));
+    }
+    static double tail(span<const int> deltas) {
+        for (int d : deltas)
+            require(d >= -4 && d <= 4, "invalid cluster score");
+        return clusterTail(deltas);
     }
     static Verdict compare(span<const Match> a, span<const Match> b) {
         require(a.size() == b.size() && !a.empty() && a.size() % 2 == 0, "incomplete fixtures");

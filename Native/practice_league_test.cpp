@@ -80,25 +80,14 @@ void malformed() {
     p.observe(1, panel);
     rejects([&] { p.observe(1, panel); }, "duplicate probe");
     auto plan = p.schedule(2, 4, 2, true);
-    for (int m = 0; m < 7; m++) {
-        auto x = panel;
-        if (m == 0)
-            x.pop_back();
-        if (m == 1)
-            x.push_back(x[0]);
-        if (m == 2)
-            x[0].points = 3;
-        if (m == 3)
-            x[0].seat = -1;
-        if (m == 4)
-            x[0].key = x[1].key = 987654;
-        if (m == 5)
-            x.erase(x.begin(), x.begin() + 2);
-        if (m == 6)
-            x[0].opponent = 234;
-        rejects([&] { p.observe(2, x); }, "invalid panel accepted");
-        require(p.schedule(2, 4, 2, true) == plan, "bad data affected schedule");
-    }
+    test::rejectMalformedFixtures(panel, [&](const auto &x) { p.observe(2, x); });
+    auto changed = panel;
+    changed[0].key = changed[1].key = 987654;
+    rejects([&] { p.observe(2, changed); }, "changed a single paired start");
+    changed = panel;
+    changed[0].opponent = 234;
+    rejects([&] { p.observe(2, changed); }, "unknown opponent");
+    require(p.schedule(2, 4, 2, true) == plan, "bad data affected schedule");
     p.observe(2, panel);
 }
 } // namespace
