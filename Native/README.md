@@ -246,3 +246,23 @@ A promotion needs a positive pooled gain and the same corrected significance che
 The gate is learned through the policy loss. The penalty feedback rule and target are supplied by the trainer. Average divergence on visited states cannot guarantee retained wins or bound the effect of repeated actions. Compare with the frozen parent, plain training and constant gates on independent starts. For inference preserve the complete frozen and trainable models, the grouping and the gate mapping together.
 
 Use `Competitive::select` when several updates are ready at the same time, for example a plain continuation and a protected continuation. Supply each policy's full outcomes on one identical panel, the parent outcomes and a minimum number of paired starts. Freeze every proposal and the tie preference order before drawing the panel. The method divides the one-sided risk budget by the number of alternatives. Only candidates with a positive gain and a passing paired test compete for selection. The highest scoring one wins, with ties going to the earlier entry. An empty winner retains the parent. Only the selected verdict has its accepted flag set. Reserve new keys for each new decision and account separately for repeated decisions. For sequential challenges with identity and start tracking, use `Competitive::Gate` instead.
+
+## Learning when to use an update
+
+[UpdateGate](update_gate.hpp) fits a small, regularized binary classifier to paired terminal outcomes. Use it with two frozen policies and contexts that are available to the deciding player at the instant of disagreement. It learns a conditional preference for a concrete update. A deployment decision about replacing the entire network still needs independent games.
+
+1. Roll out the parent and proposal on the same observations, including their own recurrent states and the commands that actually ran. Pair their random draws. At a disagreement, capture the pre-action input once, then simulate four continuations under matched randomness. Check that all branches share the same state before the intervention. Repeating the same intervention must reproduce the outcomes.
+2. Store each comparison as `UpdateGate<D>::Fork`. Use terminal scores of 0 for a loss, 1 for a draw and 2 for a win. Both branches use their own resulting trajectory after the choice.
+
+| Outcome index | Command at the fork | Controller after the fork |
+|---|---|---|
+| 0 | Parent | Parent |
+| 1 | Proposal | Parent |
+| 2 | Parent | Proposal |
+| 3 | Proposal | Proposal |
+
+3. Split by original starts before making examples. `comparisons(forks, Target::Action)` pairs 0 with 1 and 2 with 3. Each pair measures one command while holding the continuation policy constant. `Target::Remainder` pairs 0 with 3 and measures a change lasting until termination. These comparisons share starts. Keep those starts together in uncertainty estimates.
+4. Pass the training examples and a finite positive L2 coefficient to `fit`. Each fit starts at zero. The optimizer minimizes mean weighted logistic loss plus half the coefficient times the squared norm of the weights and intercept. Loss weights are the absolute difference in outcome points. Ties add no training signal. Wholly tied or empty data give a zero readout. Feature scaling belongs to the caller.
+5. Use the proposal for a strictly positive `logit(input)` and the parent otherwise. A positive score predicts a preference among outcome-changing trials. It is not the probability of a match win. Record disagreement and routing rates. Evaluate the complete policy against the parent, the proposal and a random switch with the fitted proposal frequency. Applying the classifier on every disagreement changes future states and can perform differently from either training contrast.
+
+Preserve the policy pair, normalization and feature order with the classifier. Bind the parameters to their exact parent and proposal weights. Refit when either changes. Reserve unseen opponents and starts to measure retention independently of the gate's training accuracy.
