@@ -1,6 +1,7 @@
 #pragma once
 #include "package.hpp"
 #include <map>
+#include <optional>
 #include <set>
 namespace sb {
 // A training example is one genuine intervention and two terminal
@@ -117,6 +118,31 @@ struct Competitive {
         v.keys = int(d.size());
         v.probability = tail(d);
         return v;
+    }
+    struct Selection {
+        std::optional<size_t> winner; // Empty means keep the parent.
+        vector<Verdict> comparisons;
+        double cutoff;
+    };
+    // All alternatives must be frozen before opening the same fresh panel.
+    // Test each against the original parent. Only the winner is accepted.
+    // The caller supplies alternatives in tie preference order.
+    static Selection select(span<const Match> parent, span<const span<const Match>> alternatives,
+                            int minKeys, double risk = .05) {
+        require(!alternatives.empty() && minKeys > 0 && risk > 0 && risk < 1, "invalid selection budget");
+        Selection result{std::nullopt, {}, risk / alternatives.size()};
+        result.comparisons.reserve(alternatives.size());
+        for (auto trial : alternatives) {
+            auto v = compare(parent, trial);
+            require(v.keys >= minKeys, "too few selection starts");
+            if (v.child > v.parent && v.probability <= result.cutoff &&
+                (!result.winner || v.child > result.comparisons[*result.winner].child))
+                result.winner = result.comparisons.size();
+            result.comparisons.push_back(v);
+        }
+        if (result.winner)
+            result.comparisons[*result.winner].accepted = true;
+        return result;
     }
     // Allocate the family-wise error budget before seeing any matches.
     // Each challenge gets one fresh validation set and one frozen proposal.

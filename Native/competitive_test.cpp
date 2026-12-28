@@ -30,6 +30,32 @@ void updates() {
     rejects([&] { t.propose(a, a, 1); }, "mutated parent");
     rejects([&] { t.learn(h, z, 1, 3, 1, 2, -1, 0); }, "invalid points");
 }
+void selection() {
+    vector<Trial> base;
+    for (uint64_t k = 0; k < 8; ++k)
+        for (int seat : {0, 1})
+            base.push_back({k, 0, 1, seat, 0});
+    auto better = [&](int keys) {
+        auto copy = base;
+        for (int i = 0; i < keys; ++i)
+            copy[2 * i].points = 2;
+        return copy;
+    };
+    auto weak = better(5), good = better(6), best = better(7);
+    using Pair = array<span<const Trial>, 2>;
+    auto abstain = Competitive::select(base, Pair{weak, base}, 8);
+    require(!abstain.winner && !abstain.comparisons[0].accepted, "ignored multiple trials");
+    closeEnough(abstain.cutoff, .025, "selection cutoff");
+    auto pass = Competitive::select(base, Pair{good, best}, 8);
+    require(pass.winner == 1 && !pass.comparisons[0].accepted && pass.comparisons[1].accepted,
+            "incorrect best update");
+    require(Competitive::select(base, Pair{best, best}, 8).winner == 0, "unstable tie preference");
+    rejects([&] { Competitive::select(base, {}, 8); }, "no candidates");
+    rejects([&] { Competitive::select(base, Pair{good, best}, 9); }, "short sample");
+    rejects([&] { Competitive::select(base, Pair{good, best}, 8, NAN); }, "invalid selection risk");
+    weak[0].key += 32;
+    rejects([&] { Competitive::select(base, Pair{best, weak}, 8); }, "unmatched late candidate");
+}
 void outcomes() {
     // Three keys, two seats each. Exact sum distribution with weights 2, 2 and 4.
     closeEnough(Competitive::tail(array{2, -2, 4}), .375, "wrong exact probability");
@@ -78,6 +104,7 @@ void outcomes() {
 } // namespace
 int main() try {
     updates();
+    selection();
     outcomes();
     std::cout << "Counterfactual credit and promotion checks passed\n";
 } catch (const std::exception &e) {
