@@ -18,6 +18,7 @@ template <std::size_t D> struct UpdateGate {
     struct Example {
         Input input;
         int parent, proposal; // Half-points: 0 loss, 1 draw, 2 win.
+        double weight = 1; // Relative mass, e.g. the absolute estimated score change.
     };
     // One pre-action observation, four branches. The low bit selects
     // the immediate action, the high bit selects who finishes the match.
@@ -66,6 +67,8 @@ template <std::size_t D> struct UpdateGate {
         for (const auto &e : examples) {
             if (e.parent < 0 || e.parent > 2 || e.proposal < 0 || e.proposal > 2)
                 throw std::invalid_argument("invalid paired terminal points");
+            if (!(e.weight >= 0 && e.weight <= 1))
+                throw std::invalid_argument("invalid preference weight");
             double squared = 1;
             for (float v : e.input) {
                 if (!std::isfinite(v))
@@ -73,9 +76,9 @@ template <std::size_t D> struct UpdateGate {
                 squared += double(v) * v;
             }
             int diff = e.proposal - e.parent;
-            if (!diff)
+            if (!diff || e.weight == 0)
                 continue;
-            double weight = std::abs(diff) * .5;
+            double weight = std::abs(diff) * .5 * e.weight;
             mass += weight;
             trace += weight * squared;
             rows.push_back({&e.input, diff > 0 ? 1. : -1., weight});

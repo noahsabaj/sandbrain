@@ -52,7 +52,7 @@ template <std::size_t D> class PolicyIteration {
             ++stats.reached;
             bool use = gate.logit(e.input) > 0;
             stats.proposed += use;
-            if (e.parent != e.proposal) {
+            if (e.parent != e.proposal && e.weight > 0) {
                 ++stats.decisive;
                 stats.correct += use == (e.proposal > e.parent);
             }

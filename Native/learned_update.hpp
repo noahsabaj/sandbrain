@@ -14,6 +14,7 @@ template <std::size_t H, std::size_t O> struct LearnedUpdate {
         std::array<float, O> difference; // proposal one-hot minus parent one-hot, summed over action groups
         int parent, proposal;            // Half-points from the same starting position.
         std::uint64_t key;
+        double weight = 1; // Relative credit within a repeated or multi-step comparison.
     };
     struct Result {
         std::array<float, H * O> delta{};
@@ -51,7 +52,7 @@ template <std::size_t H, std::size_t O> struct LearnedUpdate {
         for (auto e : rows) {
             if (fold(e->key) == heldOut)
                 continue;
-            const double advantage = .5 * (e->proposal - e->parent);
+            const double advantage = .5 * (e->proposal - e->parent) * e->weight;
             visit(*e, eligible, [&](std::size_t j, double x) {
                 double g = advantage * x;
                 raw[j] += g;
@@ -90,6 +91,8 @@ template <std::size_t H, std::size_t O> struct LearnedUpdate {
     }
 
     static void validate(const Example &e, std::size_t eligible) {
+        if (!(e.weight >= 0 && e.weight <= 1))
+            throw std::invalid_argument("invalid edit weight");
         for (int points : {e.parent, e.proposal})
             if (points < 0 || points > 2)
                 throw std::invalid_argument("invalid edit outcome");
@@ -122,7 +125,7 @@ template <std::size_t H, std::size_t O> struct LearnedUpdate {
         Examples rows;
         for (const auto &e : examples) {
             validate(e, eligibleOutputs);
-            if (e.proposal == e.parent)
+            if (e.proposal == e.parent || e.weight == 0)
                 continue;
             rows.push_back(&e);
             ++result.folds[fold(e.key)];
@@ -141,12 +144,12 @@ template <std::size_t H, std::size_t O> struct LearnedUpdate {
                 if (fold(e->key) != f)
                     continue;
                 auto x = project(*e, basis, eligibleOutputs);
-                training.push_back({x, e->parent, e->proposal});
+                training.push_back({x, e->parent, e->proposal, e->weight});
                 // Reversing the same pair keeps a global intercept from
                 // explaining the outcome instead of a change in action margin.
                 for (auto &v : x)
                     v = -v;
-                training.push_back({x, e->proposal, e->parent});
+                training.push_back({x, e->proposal, e->parent, e->weight});
             }
         }
         Gate gate;
