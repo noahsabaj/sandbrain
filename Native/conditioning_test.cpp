@@ -5,7 +5,6 @@ using sb::test::rejects;
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
 
 namespace {
 using namespace sb;
@@ -155,14 +154,8 @@ void chronology(const Head &model) {
     require(history.size == 1, "rejected samples changed history");
 }
 void files(const Head &model) {
-    string temp = (fs::temp_directory_path() / "conditional.XXXXXX").string();
-    int fd = mkstemp(temp.data());
-    require(fd >= 0, "cannot open temporary file");
-    close(fd);
-    struct Cleanup {
-        string path;
-        ~Cleanup() { std::remove(path.c_str()); }
-    } guard{temp};
+    test::TemporaryFile file;
+    const auto &temp = file.path;
     model.save(temp);
     Head copy = Head::load(temp);
     require(copy.center == model.center && copy.scale == model.scale && copy.bias == model.bias &&
