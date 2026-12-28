@@ -137,6 +137,33 @@ void behavior() {
             "explicit replay did not train on stale sample");
 }
 
+void trustRegion() {
+    using Actor = OnPolicy<1, 1, 1>;
+    Actor old;
+    old.weights = {1, 0};
+    Actor fit = old;
+    fit.weights.back() = 1;
+    // At full strength both switch. At half strength only the cheaper
+    // challenge beats the incumbent. A lower budget admits neither.
+    Actor::Option base{{0}, {0}, .6f};
+    Actor::Option cheap{{1}, {1}, .4f}, hard{{1}, {1}, .1f};
+    auto first = array{base, cheap}, second = array{base, hard};
+    array<span<const Actor::Option>, 2> cases{first, second};
+    auto step = fit;
+    closeEnough(step.limitChange(old, cases, .5f), .5, "incorrect step limit");
+    require(step.best(first) == 1 && step.best(second) == 0, "wrong accepted switches");
+    step = fit;
+    closeEnough(step.limitChange(old, cases, 0), .25, "zero changes permitted");
+    require(step.best(first) == 0 && step.best(second) == 0, "zero cap ignored");
+    step = fit;
+    closeEnough(step.limitChange(old, cases, 1), 1, "rejected admissible update");
+    require(step.weights == fit.weights, "full fit modified");
+    rejects([&] { step.limitChange(old, {}, .5f); }, "empty action panel");
+    for (float bad : {-.5f, 1.1f, NAN})
+        rejects([&] { step.limitChange(old, cases, bad); }, "invalid change threshold");
+    require(step.weights == fit.weights, "bad input changed candidate");
+}
+
 void invalidInput() {
     Head h;
     h.init(92);
@@ -303,6 +330,7 @@ int main() try {
     viewpoint();
     derivatives();
     behavior();
+    trustRegion();
     invalidInput();
     learning();
     parity();

@@ -136,6 +136,36 @@ template <int Width, int Hidden, int A> struct OnPolicy {
         require(identity(environment) == data.source, "on-policy batch was collected by another checkpoint");
         return replay(data, opt);
     }
+    // Backtrack a proposed parameter step against the complete sets of
+    // available actions. This constrains change on these inputs only.
+    float limitChange(const OnPolicy &before, span<const span<const Option>> slates, float fraction) {
+        require(!slates.empty() && fraction >= 0 && fraction <= 1, "invalid action change budget");
+        vector<int> picked;
+        for (auto items : slates)
+            picked.push_back(before.best(items));
+        const size_t limit = size_t(double(fraction) * slates.size());
+        auto candidate = *this;
+        require(candidate.weights.size() == count, "invalid candidate");
+        float step = 1;
+        for (int trial = 0; trial < 26; ++trial, step *= .5f) {
+            if (trial)
+                for (int i = 0; i < count; ++i)
+                    candidate.weights[i] = std::lerp(before.weights[i], weights[i], step);
+            size_t changes = 0;
+            for (size_t i = 0; i < slates.size(); ++i) {
+                auto items = slates[i];
+                changes += items[picked[i]].control != items[candidate.best(items)].control;
+                if (changes > limit)
+                    break;
+            }
+            if (changes <= limit) {
+                weights.swap(candidate.weights);
+                return step;
+            }
+        }
+        weights = before.weights;
+        return 0;
+    }
     double replay(const Batch &data, const Schedule &opt) {
         auto rows = data.samples();
         require(!rows.empty() && opt.passes > 0 && opt.batch > 0 && std::isfinite(opt.rate) && opt.rate > 0 &&
