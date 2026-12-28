@@ -59,9 +59,10 @@ template <int I, int H, int O, int Fan> struct Evolving {
         edit(intercept, .15f);
     }
 
-    Output step(span<const float, I> x, State &h, State *writes = nullptr) const {
-        if (writes == &h)
-            throw std::invalid_argument("state aliases gate trace");
+    Output step(span<const float, I> x, State &h, State *writes = nullptr,
+                State *candidates = nullptr) const {
+        if (writes == &h || candidates == &h || (writes && candidates == writes))
+            throw std::invalid_argument("overlapping recurrent state and traces");
         State next;
         for (int j = 0; j < H; ++j) {
             float a = bias[j], b = open[j];
@@ -76,7 +77,10 @@ template <int I, int H, int O, int Fan> struct Evolving {
             float alpha = logistic(b);
             if (writes)
                 (*writes)[j] = alpha;
-            next[j] = h[j] + alpha * (std::tanh(a) - h[j]);
+            float value = std::tanh(a);
+            if (candidates)
+                (*candidates)[j] = value;
+            next[j] = h[j] + alpha * (value - h[j]);
         }
         h = next;
         auto out = intercept;
