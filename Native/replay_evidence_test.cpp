@@ -16,6 +16,7 @@ PairedOutcomes pairAt(unsigned start, int x, int y) {
 void moments() {
     PairedOutcomes a;
     rejects([&] { a.mean(); }, "empty comparison");
+    rejects([&] { a.expectedScores(); }, "empty alternatives");
     a.add(0, 2, 1);
     rejects([&] { a.crossProduct(); }, "singleton repeat");
     rejects([&] { a.add(0, 0, 2); }, "same draw counted twice");
@@ -27,6 +28,10 @@ void moments() {
     closeEnough(a.variance(), 1.125, "paired variance");
     closeEnough(a.crossProduct(), -.5, "cross product of independent draws");
     a.add(3, 2, 2);
+    auto [before, after] = a.expectedScores();
+    closeEnough(before, 2. / 3, "parent score");
+    closeEnough(after, 5. / 6, "proposal score");
+    closeEnough(after - before, a.mean(), "paired difference");
     closeEnough(a.mean(), 1. / 6, "ties count toward expectations");
     closeEnough(a.crossProduct(), -1. / 6, "all ordered pairs");
 }

@@ -18,6 +18,11 @@ namespace sb {
 class PairedOutcomes {
     std::uint64_t streams = 0;
     int left = 0, right = 0, squares = 0;
+    double units() const {
+        if (!streams)
+            throw std::invalid_argument("missing paired outcomes");
+        return 2. * count();
+    }
 
   public:
     void add(unsigned draw, int parent, int proposal) {
@@ -33,11 +38,12 @@ class PairedOutcomes {
     }
     unsigned count() const noexcept { return std::popcount(streams); }
     bool overlaps(const PairedOutcomes &other) const noexcept { return (streams & other.streams) != 0; }
-    double mean() const {
-        if (!streams)
-            throw std::invalid_argument("missing paired outcomes");
-        return (right - left) / (2. * count());
+    // Expected game scores in parent, proposal order, counting a draw as half a win.
+    std::array<double, 2> expectedScores() const {
+        const double scale = units();
+        return {left / scale, right / scale};
     }
+    double mean() const { return (right - left) / units(); }
     // Unbiased when different draw IDs use independent future streams.
     double variance() const {
         double n = count();
