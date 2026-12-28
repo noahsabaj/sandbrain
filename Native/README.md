@@ -349,3 +349,11 @@ For each learner, `choose` returns its strongest current head-to-head counter, a
 [RecoverySlot](recovery_slot.hpp) builds two controlled alternatives from an observed practice panel. The first ranks flexible places by summed uncertainty alone. The second reserves one flexible place for the largest positive discounted decline in any single situation. A partner already receiving guaranteed exposure cannot displace another. If the uncertainty ranking already included the partner, leave its position unchanged. This keeps a change in membership separate from changes in fixture order. Both alternatives preserve the rotation of the guaranteed places.
 
 Use `RecoverySlot::choose(league, wave, slots, coverage)` after a complete training-only probe. Inspect `uncertain`, `recovery`, `priority` and `decline`. To evaluate the treatment, train each alternative on its own subsequent observations. Comparing the rankings on frozen scores can explain the allocation but cannot measure the resulting player.
+
+## Simultaneous self-play and cross-play
+
+[LiveLeague](live_league.hpp) maps contiguous logical training rows to physical seats in parallel games. All policies learn at once. Each policy keeps its own parameters, optimizer, history, value and gradient. The host gathers observations from the physical seats, writes commands back to those seats and gathers rewards from the same seats. It accumulates gradients in each policy's logical rows. The host can retain its single-player training path as a correctness reference.
+
+Call `arrange(players, pairedBlocks, width, visits, rng)`. A paired block contains two groups of `width` games. They reverse seats at the same opening ID. Use independent action draws per logical seat so that self-play does not duplicate a trajectory. Each other policy appears in exactly `visits` paired blocks per side. Remaining blocks use self-play. No decisions about game behavior or action duration are made here.
+
+For example, six learners, eight paired blocks, width 32 and one visit give 3,072 games. Each policy learns on 1,024 seats. It faces itself on 384 seats and each other policy on 128 seats. Using zero visits gives a matched self-play control with the same per-policy training budget. [The test](live_league_test.cpp) checks permutations, reversed matchups, counts and reproducible sampling.
