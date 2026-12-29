@@ -1,0 +1,51 @@
+// Packed time-major tape. Training rows are the first N rows of each batch.
+// The other rows are scratch for rivals and are reused on the next step.
+using namespace sbx;
+SB_ENTRY(packWeights)(SB_IN(const float,w,0),SB_IN(G,out,1) SB_BEGIN
+    out[gid]=G(w[gid]);
+}
+SB_ENTRY(embed)(SB_IN(const Frame,frames,0),SB_IN(const Playback,players,1),
+                SB_IN(const float,weights,2),SB_IN(const U,bank,3),SB_IN(G,x,4),SB_SCALAR(at,5) SB_BEGIN
+    U i=at+bid;
+    SB_PTR const Frame &f=frames[i];
+    SB_PTR const float *w=weights+bank[bid/32]*Parameters;
+    SB_PTR G*row=x+i*Joined;
+    for(int j=int(lid);j<Visual;j+=64)
+        row[j]=G(visualFilter(f.pix+(j/Filters)*(Words/4),w+OffsetPicture,j%Filters));
+    if(lid<Auditory)row[Visual+lid]=G(audioFilter(f.pcm+(lid/AudioFilters)*AudioSpan,w+OffsetSound,lid%AudioFilters));
+    if(lid<Aux)row[Visual+Auditory+lid]=G(f.hud[lid]);
+    row[Sensory+lid]=G(f.last[lid]);row[Inputs+lid]=G(players[bid].mem.h[lid]);
+}
+SB_ENTRY(rememberState)(SB_IN(const float,weights,0),SB_IN(const U,bank,1),SB_IN(const G,x,2),SB_IN(G,z,3),
+                       SB_IN(G,representation,4),SB_IN(Playback,players,5),SB_IN(const U,live,6),SB_SCALAR(at,7),SB_SCALAR(commit,8) SB_BEGIN
+    U k=gid/Hidden,h=gid%Hidden,i=at+k;
+    U b=bank[k/32]*Parameters+OffsetBias+h;
+    U lane=i*GateRows+h;
+    float a,v,state,prior=float(x[i*Joined+Inputs+h]);
+    gateUpdate(float(z[lane])+weights[b],float(z[lane+Hidden])+weights[b+Hidden],
+               prior,a,v,state);
+    z[lane]=G(a);z[lane+Hidden]=G(v);
+    if(commit&&live[k])players[k].mem.h[h]=state;
+    representation[i*Readout+h]=G(state);
+    representation[i*Readout+h+Hidden]=G(v);
+}
+SB_ENTRY(addBias)(SB_IN(const float,w,0),SB_IN(const U,bank,1),SB_IN(float,y,2),SB_SCALAR(at,3) SB_BEGIN
+    y[at*Heads+gid]+=w[bank[gid/(Heads*32)]*Parameters+OffsetY+gid%Heads];
+}
+SB_ENTRY(chooseActions)(SB_IN(const Settings,opt,0),SB_IN(const float,scores,1),SB_IN(Playback,players,2),
+                       SB_IN(Sample,records,3),SB_IN(const U,live,4),SB_IN(const U,bank,5),
+                       SB_IN(const int,objectives,6),SB_IN(const U,streams,7),SB_SCALAR(at,8) SB_BEGIN
+    U k=gid/MaxGroups,j=gid%MaxGroups;
+    if(j>=opt[0].groups)return;
+    U start=opt[0].starts[j];
+    SB_PTR const float *y=scores+(at+k)*Heads;
+    int old=players[k].valid?int(players[k].last[j]):-1;
+    int objective=objectives[bank[k/32]];
+    float m=roundShare(objective,y[Mix]);
+    int code=live[k]?selectCode(y,int(start),int(opt[0].starts[j+1]-start),j,old,m,streams[k]):0;
+    players[k].last[j]=(unsigned char)code;
+    if(k<opt[0].n){
+        records[at+k].prior[j]=(unsigned char)(old<0?255:old);
+        records[at+k].code[j]=(unsigned char)code;
+    }
+}

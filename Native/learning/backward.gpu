@@ -1,0 +1,174 @@
+// Online bootstrap from the next observation. No per-round discount on
+// match value. Dead team seats still receive their team's eventual score.
+SB_ENTRY(assignCredit)(SB_IN(const Settings,cfg,0),SB_IN(Sample,s,1),SB_IN(const float,y,2) SB_BEGIN
+    int batch=cfg[0].n;int steps=cfg[0].steps;
+    float vR=fastTanh(y[(steps*batch+gid)*Heads+Value]),vM=fastTanh(y[(steps*batch+gid)*Heads+BranchWidth+Value]);
+    for(int k=steps-1;k>=0;k--){
+        int i=k*batch+gid;
+        if(s[i].terminal)vM=float(s[i].episodeScore);
+        if(s[i].roundEnd)vR=float(s[i].roundScore);
+        s[i].roundTarget=vR;
+        s[i].matchTarget=vM;
+    }
+}
+SB_ENTRY(prepareLoss)(SB_IN(const Settings,cfg,0),SB_IN(const Sample,s,1),SB_IN(const float,scores,2),
+                     SB_IN(float,delta,3),SB_IN(G,forecastInputs,4) SB_BEGIN
+    SB_PTR const Sample &e=s[bid];
+    SB_PTR const float*y=scores+bid*Heads;
+    SB_PTR float*d=delta+bid*Heads;
+    SB_PTR G*q=forecastInputs+bid*ForecastIn+Hidden;
+    SB_SHARED float changes[MaxGroups];
+    int task=cfg[0].objective;
+    float m=roundShare(task,y[Mix]);
+    float factor=e.active?e.factor:0.f;
+    float vr=fastTanh(y[Value]),vm=fastTanh(y[BranchWidth+Value]);
+    Credit c={task==MatchOnly?0.f:(e.roundTarget-vr)*factor,
+              task==RoundOnly?0.f:(e.matchTarget-vm)*factor};
+    if(lid<MaxGroups)changes[lid]=0;
+    for(int i=int(lid);i<Heads;i+=32)d[i]=0;
+    for(int i=int(lid);i<Echo;i+=32)q[i]=G(0);
+#ifdef __METAL_VERSION__
+    threadgroup_barrier(mem_flags::mem_device);
+#else
+    SB_SYNC;
+#endif
+    if(lid<cfg[0].groups){
+        int first=cfg[0].starts[lid],count=int(cfg[0].starts[lid+1])-first;
+        q[first+e.code[lid]]=G(1);
+        if(e.active&&(e.enabled&(1u<<lid))){
+            Comparison cf={-1,0.f,0.f};
+            if(e.probeGroup==int(lid)){
+                float scale=e.factor*cfg[0].branchScale;
+                cf={e.alternative,task==MatchOnly?0.f:e.dRound*scale,task==RoundOnly?0.f:e.dMatch*scale};
+            }
+            changes[lid]=groupLoss(y,d,first,count,lid,e.code[lid],e.prior[lid]==255?-1:int(e.prior[lid]),m,c,cf);
+        }
+    }
+    SB_SYNC;
+    if(!lid){
+        float sum=0;for(int j=0;j<MaxGroups;j++)sum+=changes[j];
+        d[Mix]=task==Adaptive?m*(1-m)*sum:0.f;
+        d[Value]=-cfg[0].valueScale*c.roundAdv*derive(vr);
+        d[BranchWidth+Value]=-cfg[0].valueScale*c.matchAdv*derive(vm);
+    }
+}
+SB_ENTRY(packLoss)(SB_IN(const Settings,cfg,0),SB_IN(const Sample,rec,1),SB_IN(const float,delta,2),
+                  SB_IN(G,dy,3),SB_IN(const G,r,4),SB_IN(G,q,5) SB_BEGIN
+    unsigned i=gid/Hidden,j=gid%Hidden;
+    for(int k=int(j);k<Heads;k+=Hidden)dy[i*Heads+k]=G(delta[i*Heads+k]);
+    q[i*ForecastIn+j]=r[i*Readout+j];
+    if(!j){
+        unsigned available=cfg[0].steps-i/cfg[0].n-1;
+        unsigned limit=available<128?available:128;
+        unsigned lag=limit?1+pickUniform(i^(cfg[0].seed+cfg[0].update*995969u),limit):0;
+        for(unsigned t=0;t<lag;t++)if(rec[i+t*cfg[0].n].roundEnd){lag=t;break;}
+        q[(i+1)*ForecastIn-1]=G(float(lag)/128.f);
+    }
+}
+SB_ENTRY(predictionLoss)(SB_IN(const Settings,cfg,0),SB_IN(Sample,rec,1),SB_IN(const G,r,2),
+                         SB_IN(const G,q,3),SB_IN(G,predicted,4) SB_BEGIN
+    unsigned i=gid/Hidden,j=gid%Hidden;
+    unsigned lag=unsigned(float(q[(i+1)*ForecastIn-1])*128.f);
+    unsigned dest=i+lag*cfg[0].n;
+    float value=fastTanh(float(predicted[gid]));
+    float target=float(r[dest*Readout+Hidden+j]);
+    bool live=lag&&rec[i].active&&rec[dest].active;
+    float err=live?value-target:0.f;
+    predicted[gid]=G(err*derive(value)*(cfg[0].forecastScale/float(Hidden))*rec[i].factor);
+    SB_SHARED float e[Hidden],base[Hidden];
+    float stale=live?float(r[i*Readout+Hidden+j])-target:0;
+    e[j]=err*err;base[j]=stale*stale;
+    SB_SYNC;
+    if(!j){
+        float sum=0,other=0;
+        for(int h=0;h<Hidden;h++){sum+=e[h];other+=base[h];}
+        rec[i].sensoryError=sum/float(Hidden);rec[i].staleError=other/float(Hidden);
+    }
+}
+// A workgroup owns a single ordered trajectory. Backpropagate through every
+// retained activation, including round boundaries. No detached per-tick state.
+SB_ENTRY(reverseTime)(SB_IN(const Settings,cfg,0),SB_IN(const Sample,s,1),SB_IN(const G,x,2),
+                     SB_IN(const G,z,3),SB_IN(const G,dr,4),SB_IN(const G,dq,5),
+                     SB_IN(const G,weights,6),SB_IN(G,dz,7),SB_IN(float,first,8) SB_BEGIN
+    SB_SHARED float col[GateRows];
+    SB_PTR const G*wr=weights+OffsetInput+(Inputs+lid)*GateRows;
+    float carry=0;
+    for(int t=int(cfg[0].steps)-1;t>=0;t--){
+        U i=t*cfg[0].n+bid,offset=i*GateRows+lid;
+        float da=0,db=0;
+        if(s[i].forget)carry=0;
+        if(s[i].active){
+            float d=carry+float(dr[i*Readout+lid])+float(dq[i*ForecastIn+lid]);
+            float direct=float(dr[i*Readout+Hidden+lid]);
+            float kept;
+            gateGrad(float(z[offset]),float(z[offset+Hidden]),float(x[i*Joined+Inputs+lid]),d,direct,da,db,kept);
+            carry=kept;
+        }
+        dz[offset]=G(da);dz[offset+Hidden]=G(db);
+        col[lid]=da;col[lid+Hidden]=db;
+        SB_SYNC;
+        float u=0;
+        for(int k=0;k<GateRows;k++)u+=float(wr[k])*col[k];
+        carry+=u;
+        SB_SYNC;
+    }
+    first[bid*Hidden+lid]=carry;
+}
+SB_ENTRY(gradSmall)(SB_IN(const Frame,frames,0),SB_IN(const G,x,1),SB_IN(const G,dx,2),
+                   SB_IN(const G,dz,3),SB_IN(const G,dy,4),SB_IN(float,parts,5) SB_BEGIN
+    const int small=OffsetInput+GateRows+Heads;
+    int block=gid/small,j=gid%small;
+    float val=0;
+    int end=(block+1)*Chunk;
+    if(j<OffsetSound){
+        int pix=j/Filters,k=j%Filters;
+        for(int i=block*Chunk;i<end;i++)for(int p=0;p<Tiles;p++){
+            int index=i*Joined+p*Filters+k;
+            float g=float(dx[index])*derive(float(x[index]));
+            val+=normalizePixel(frames[i].pix[p*(Words/4)+pix/4],pix%4)*g;
+        }
+    }else if(j<OffsetInput){
+        int sampleIndex=(j-OffsetSound)/AudioFilters,k=(j-OffsetSound)%AudioFilters;
+        for(int i=block*Chunk;i<end;i++)for(int t=0;t<AudioWindows;t++){
+            int index=i*Joined+Visual+t*AudioFilters+k;
+            val+=frames[i].pcm[t*AudioSpan+sampleIndex]*float(dx[index])*derive(float(x[index]));
+        }
+    }else if(j<OffsetInput+GateRows){
+        for(int i=block*Chunk;i<end;i++)val+=float(dz[i*GateRows+j-OffsetInput]);
+        j+=OffsetBias-OffsetInput;
+    }else{
+        for(int i=block*Chunk;i<end;i++)val+=float(dy[i*Heads+j-OffsetInput-GateRows]);
+        j+=OffsetY-OffsetInput-GateRows;
+    }
+    parts[block*Parameters+j]=val;
+}
+SB_ENTRY(sums)(SB_IN(const Settings,cfg,0),SB_IN(const float,parts,1),SB_IN(float,g,2),SB_IN(float,norms,3) SB_BEGIN
+    U count=cfg[0].n*cfg[0].steps/Chunk;
+    float v=0;
+    for(U k=0;k<count;k++)v+=parts[k*Parameters+gid];
+    g[gid]=v;
+    SB_SHARED float squares[32];squares[lid]=v*v;
+    SB_SYNC;
+    if(!lid){
+        float a=0;
+        for(int j=0;j<32;j++)a+=squares[j];
+        norms[bid]=a;
+    }
+}
+SB_ENTRY(factor)(SB_IN(const Settings,cfg,0),SB_IN(const float,norms,1),SB_IN(float,factors,2),
+                SB_IN(const Sample,events,3) SB_BEGIN
+    float a=0;
+    for(U j=0;j<Parameters/32;j++)a+=norms[j];
+    int active=0;
+    for(U j=0;j<cfg[0].steps*cfg[0].n;j++)active+=events[j].active;
+    factors[0]=hi(root(a),hi(1.f,float(active)));factors[1]=root(a);factors[2]=float(active);
+}
+SB_ENTRY(adamStep)(SB_IN(float,w,0),SB_IN(G,halfBank,1),SB_IN(float,mean,2),SB_IN(float,square,3),
+                  SB_IN(const float,g,4),SB_IN(const float,factors,5),SB_IN(const float,rates,6) SB_BEGIN
+    if(factors[2]==0)return;
+    float v=g[gid]/factors[0];
+    float m=mean[gid]=mean[gid]*.9f+v*.1f;
+    float r=square[gid]=square[gid]*.999f+v*v*.001f;
+    float t=w[gid]-rates[0]*m/(root(r*rates[1])+1.e-6f);
+    w[gid]=t;halfBank[gid]=G(t);
+}

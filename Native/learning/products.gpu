@@ -1,0 +1,92 @@
+// Tile-compatible linear layers. Inference groups of 32 rows may use distinct
+// frozen players. Gradients always address the learning player's matrices.
+#ifdef __METAL_VERSION__
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+using namespace mpp::tensor_ops;
+using G=half;
+#else
+using G=float;
+#endif
+using namespace sbx;
+enum { SliceRows=256 };
+// Left view [32,K], right [K,32], with arbitrary pitch in the backing array.
+template<int K,int L,int R,int C,bool TA,bool TB,class Out>
+SB_FN void tileProduct(SB_PTR const G*a,SB_PTR const G*b,SB_PTR Out*c,unsigned lid
+#ifndef __METAL_VERSION__
+                          ,float*sa,float*sb
+#endif
+                          ){
+#ifdef __METAL_VERSION__
+    auto A=tensor<device half,extents<int,TA?32:K,TA?K:32>,tensor_inline>(
+        const_cast<device half*>(a),extents<int,TA?32:K,TA?K:32>(),array<int,2>{{1,L}});
+    auto B=tensor<device half,extents<int,TB?K:32,TB?32:K>,tensor_inline>(
+        const_cast<device half*>(b),extents<int,TB?K:32,TB?32:K>(),array<int,2>{{1,R}});
+    matmul2d<matmul2d_descriptor(32,32,K,TA,TB,false,matmul2d_descriptor::mode::multiply_accumulate),
+             execution_simdgroups<1>> operation;
+    auto z=operation.template get_destination_cooperative_tensor<decltype(A),decltype(B),float>();
+    #pragma clang loop unroll(full)
+    for(ushort l=0;l<z.get_capacity();l++)if(z.is_valid_element(l))z[l]=0;
+    operation.run(A,B,z);
+    #pragma clang loop unroll(full)
+    for(ushort l=0;l<z.get_capacity();l++)if(z.is_valid_element(l)){
+        auto index=z.get_multidimensional_index(l);
+        c[index[1]*C+index[0]]=Out(z[l]);
+    }
+#else
+    // 256 threads, four accumulators each. Padding breaks bank conflicts for
+    // transposed reads. Index arithmetic is constant-folded per layer.
+    unsigned x=lid%16,y=lid/16;
+    float z00=0,z01=0,z10=0,z11=0;
+    for(unsigned k=0;k<K;k+=16){
+        #pragma unroll
+        for(int q=0;q<2;q++){
+            unsigned u=lid+256*q;
+            if(TA)sa[(u%32)*17+u/32]=a[(k+u/32)*L+u%32];
+            else sa[(u/16)*17+u%16]=a[(u/16)*L+k+u%16];
+            if(TB)sb[(u%16)*33+u/16]=b[(u/16)*R+k+u%16];
+            else sb[(u/32)*33+u%32]=b[(k+u/32)*R+u%32];
+        }
+        SB_SYNC;
+        #pragma unroll
+        for(int j=0;j<16;j++){
+            float p=sa[y*17+j],r=sa[(y+16)*17+j],s=sb[j*33+x],v=sb[j*33+x+16];
+            z00=fmaf(p,s,z00);z01=fmaf(p,v,z01);
+            z10=fmaf(r,s,z10);z11=fmaf(r,v,z11);
+        }
+        SB_SYNC;
+    }
+    c[y*C+x]=z00;c[y*C+x+16]=z01;c[(y+16)*C+x]=z10;c[(y+16)*C+x+16]=z11;
+#endif
+}
+#ifdef __METAL_VERSION__
+#define SB_MATMUL(L,R,C,K,T1,T2,X,Y,Z) tileProduct<K,L,R,C,T1,T2>(X,Y,Z,lid)
+#else
+#define SB_MATMUL(L,R,C,K,T1,T2,X,Y,Z) \
+    SB_SHARED float sa[32*17],sb[16*33]; tileProduct<K,L,R,C,T1,T2>(X,Y,Z,lid,sa,sb)
+#endif
+#define SB_PROJECT(NAME,ROWS,COLS,FIRST,OUTPUT) \
+SB_ENTRY(NAME)(SB_IN(const G,x,0),SB_IN(const G,bank,1),SB_IN(OUTPUT,z,2),SB_IN(const U,assignment,3),SB_SCALAR(at,4) SB_BEGIN \
+    unsigned row=bid/(COLS/32),i=at+row*32,j=(bid%(COLS/32))*32; \
+    SB_MATMUL(ROWS,COLS,COLS,ROWS,false,false,x+i*ROWS,bank+assignment[row]*Parameters+FIRST+j,z+i*COLS+j); \
+}
+SB_PROJECT(encodeState,Joined,GateRows,OffsetInput,G)
+SB_PROJECT(projectAction,Readout,Heads,OffsetAction,float)
+SB_PROJECT(predictNext,ForecastIn,Hidden,OffsetForecast,G)
+
+#define SB_PROPAGATE(NAME,ROWS,COLS,FIRST) \
+SB_ENTRY(NAME)(SB_IN(const G,d,0),SB_IN(const G,weights,1),SB_IN(G,out,2) SB_BEGIN \
+    unsigned i=bid/(ROWS/32)*32,j=bid%(ROWS/32)*32; \
+    SB_MATMUL(COLS,COLS,ROWS,COLS,false,true,d+i*COLS,weights+FIRST+j*COLS,out+i*ROWS+j); \
+}
+SB_PROPAGATE(fromAction,Readout,Heads,OffsetAction)
+SB_PROPAGATE(fromLatent,ForecastIn,Hidden,OffsetForecast)
+SB_PROPAGATE(fromGates,Joined,GateRows,OffsetInput)
+
+#define SB_PARTIAL(NAME,ROWS,COLS,FIRST) \
+SB_ENTRY(NAME)(SB_IN(const G,x,0),SB_IN(const G,d,1),SB_IN(float,partials,2) SB_BEGIN \
+    unsigned i=(bid/(COLS/32))%(ROWS/32)*32,j=bid%(COLS/32)*32,s=bid/((ROWS/32)*(COLS/32)); \
+    SB_MATMUL(ROWS,COLS,COLS,SliceRows,true,false,x+s*SliceRows*ROWS+i,d+s*SliceRows*COLS+j,partials+s*Parameters+FIRST+i*COLS+j); \
+}
+SB_PARTIAL(gradAction,Readout,Heads,OffsetAction)
+SB_PARTIAL(gradLatent,ForecastIn,Hidden,OffsetForecast)
+SB_PARTIAL(gradGates,Joined,GateRows,OffsetInput)
