@@ -1,0 +1,102 @@
+// All assignment to the reservoir happens before seeing an outcome.
+// One optional window is reserved for a cloned intervention. Ordinary windows
+// sample the remainder without replacement. No preference for victory or novelty.
+SB_FN int slotFor(SB_PTR const Settings&c,SB_PTR const Episode&e,int tick){
+    int k=tick/int(c.steps),slots=int(c.replayWindows);
+    if(e.paired){
+        int special=e.probe/int(c.steps);
+        if(k==special)return slots-1;
+        if(k>special)k--;
+        slots--;
+    }
+    if(k<slots)return k;
+    int dest=int(pickUniform(e.key^c.blockSeed^mixBits(U(k)+993811u),U(k+1)));
+    return dest<slots?dest:-1;
+}
+SB_ENTRY(collectSample)(SB_IN(const Settings,cfg,0),SB_IN(const Episode,episodes,1),SB_IN(const Frame,src,2),
+                     SB_IN(const Sample,samples,3),SB_IN(const float,y,4),SB_IN(const G,x,5),
+                     SB_IN(Segment,blocks,6),SB_IN(Frame,frames,7),SB_IN(Sample,events,8) SB_BEGIN
+    SB_PTR const Episode&e=episodes[bid];
+    SB_PTR const Sample&s=samples[bid];
+    if(s.period<0||e.weight<=0)return;
+    int tick=e.ticks-1;
+    int slot=slotFor(cfg[0],e,tick);
+    if(slot<0)return;
+    U offset=U(tick)%cfg[0].steps;
+    U window=slot*cfg[0].n+bid;
+    U i=slot*cfg[0].n*cfg[0].steps+offset*cfg[0].n+bid;
+    if(!offset){
+        if(!lid)blocks[window].start=tick;
+        blocks[window].initial.h[lid]=float(x[bid*Joined+Inputs+lid]);
+    }
+    for(int k=int(lid);k<Pixels;k+=Hidden)frames[i].pix[k]=src[bid].pix[k];
+    for(int k=int(lid);k<2*Samples;k+=Hidden)frames[i].pcm[k]=src[bid].pcm[k];
+    if(lid<Aux)frames[i].hud[lid]=src[bid].hud[lid];
+    frames[i].last[lid]=src[bid].last[lid];
+    SB_SHARED float logs[MaxGroups];
+    if(lid<MaxGroups){
+        float v=0;
+        if(lid<cfg[0].groups&&s.active&&(s.enabled&(1u<<lid))){
+            SB_PTR const float*row=y+bid*Heads;
+            int first=cfg[0].starts[lid],count=int(cfg[0].starts[lid+1])-first;
+            float m=roundShare(cfg[0].objective,row[Mix]);
+            v=logCommand(row,first,count,lid,s.code[lid],s.prior[lid]==255?-1:int(s.prior[lid]),m);
+        }
+        logs[lid]=v;
+    }
+    SB_SYNC;
+    if(!lid){
+        Sample v=s;
+        float logp=0;for(int k=0;k<MaxGroups;k++)logp+=logs[k];
+        v.oldLog=logp;v.useRatio=1;
+        events[i]=v;
+    }
+}
+SB_ENTRY(recall)(SB_IN(const Settings,cfg,0),SB_IN(const Episode,episodes,1),SB_IN(const Segment,blocks,2),
+             SB_IN(const Sample,events,3),SB_IN(Sample,samples,4),SB_IN(History,initial,5),SB_SCALAR(window,6) SB_BEGIN
+    U lane=gid%cfg[0].n,t=gid/cfg[0].n;
+    SB_PTR const Episode&e=episodes[lane];
+    SB_PTR const Segment&seg=blocks[window*cfg[0].n+lane];
+    if(!t)initial[lane]=seg.initial;
+    int step=seg.start+int(t);
+    Sample s={};
+    if(seg.start>=0&&step<e.ticks&&e.weight>0){
+        s=events[window*cfg[0].n*cfg[0].steps+gid];
+        s.factor=e.weight;
+        if(s.ordinal>=e.allowed){s.active=0;s.useRatio=0;}
+        s.roundTarget=float(e.result[s.period]);
+        s.matchTarget=float(e.finalScore);
+        if(e.paired&&step==e.probe&&e.sampled&&e.actual){
+            s.probeGroup=e.group;s.alternative=e.alternate;
+            s.dRound=e.cfRound;s.dMatch=e.cfMatch;
+        }
+    }
+    samples[gid]=s;
+}
+// The input projection of every frame is computed in parallel. Fold the
+// recurrent part into it in chronological order, using the current weights.
+SB_ENTRY(recurrentReplay)(SB_IN(const Settings,cfg,0),SB_IN(const History,initial,1),SB_IN(const Sample,s,2),
+                         SB_IN(const float,master,3),SB_IN(const G,w,4),SB_IN(G,x,5),SB_IN(G,z,6),SB_IN(G,r,7) SB_BEGIN
+    SB_SHARED float prev[Hidden];
+    float mem=initial[bid].h[lid];
+    SB_PTR const G*mat=w+OffsetInput+Inputs*GateRows+lid;
+    U n=cfg[0].n;
+    for(U t=0;t<cfg[0].steps;t++){
+        U i=t*n+bid,off=i*GateRows+lid;
+        prev[lid]=float(G(mem));
+        x[i*Joined+Inputs+lid]=G(mem);
+        SB_SYNC;
+        float a=float(z[off]),b=float(z[off+Hidden]);
+        for(int j=0;j<Hidden;j++){
+            a+=prev[j]*float(mat[j*GateRows]);
+            b+=prev[j]*float(mat[j*GateRows+Hidden]);
+        }
+        float open,v,now;
+        gateUpdate(float(G(a))+master[OffsetBias+lid],float(G(b))+master[OffsetBias+lid+Hidden],prev[lid],open,v,now);
+        z[off]=G(open);z[off+Hidden]=G(v);
+        r[i*Readout+lid]=G(now);r[i*Readout+Hidden+lid]=G(v);
+        if(s[i].active)mem=now;
+        if(s[i].forget)mem=0;
+        SB_SYNC;
+    }
+}

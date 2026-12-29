@@ -22,6 +22,25 @@ SB_ENTRY(prepareLoss)(SB_IN(const Settings,cfg,0),SB_IN(const Sample,s,1),SB_IN(
     float m=roundShare(task,y[Mix]);
     float factor=e.active?e.factor:0.f;
     float vr=fastTanh(y[Value]),vm=fastTanh(y[BranchWidth+Value]);
+    SB_SHARED float ratios[MaxGroups];
+    if(lid<MaxGroups){
+        float value=0;
+        if(e.useRatio&&lid<cfg[0].groups&&(e.enabled&(1u<<lid))){
+            int first=cfg[0].starts[lid],count=int(cfg[0].starts[lid+1])-first;
+            value=logCommand(y,first,count,lid,e.code[lid],e.prior[lid]==255?-1:int(e.prior[lid]),m);
+        }
+        ratios[lid]=value;
+    }
+    SB_SYNC;
+    if(e.useRatio){
+        float logp=0;
+        for(int j=0;j<MaxGroups;j++)logp+=ratios[j];
+        float limit=cfg[0].replayClip;
+        float rho=fastExp(bound(logp-e.oldLog,-8.f,8.f));
+        float adv=combine(e.roundTarget-vr,e.matchTarget-vm,m);
+        // A clipped importance ratio on the entire observed command.
+        factor*=((adv>0&&rho>1+limit)||(adv<0&&rho<1-limit))?0.f:rho;
+    }
     Credit c={task==MatchOnly?0.f:(e.roundTarget-vr)*factor,
               task==RoundOnly?0.f:(e.matchTarget-vm)*factor};
     if(lid<MaxGroups)changes[lid]=0;
@@ -115,7 +134,7 @@ SB_ENTRY(reverseTime)(SB_IN(const Settings,cfg,0),SB_IN(const Sample,s,1),SB_IN(
     first[bid*Hidden+lid]=carry;
 }
 SB_ENTRY(gradSmall)(SB_IN(const Frame,frames,0),SB_IN(const G,x,1),SB_IN(const G,dx,2),
-                   SB_IN(const G,dz,3),SB_IN(const G,dy,4),SB_IN(float,parts,5) SB_BEGIN
+                   SB_IN(const G,dz,3),SB_IN(const G,dy,4),SB_IN(float,parts,5),SB_SCALAR(base,6) SB_BEGIN
     const int small=OffsetInput+GateRows+Heads;
     int block=gid/small,j=gid%small;
     float val=0;
@@ -125,13 +144,13 @@ SB_ENTRY(gradSmall)(SB_IN(const Frame,frames,0),SB_IN(const G,x,1),SB_IN(const G
         for(int i=block*Chunk;i<end;i++)for(int p=0;p<Tiles;p++){
             int index=i*Joined+p*Filters+k;
             float g=float(dx[index])*derive(float(x[index]));
-            val+=normalizePixel(frames[i].pix[p*(Words/4)+pix/4],pix%4)*g;
+            val+=normalizePixel(frames[base+i].pix[p*(Words/4)+pix/4],pix%4)*g;
         }
     }else if(j<OffsetInput){
         int sampleIndex=(j-OffsetSound)/AudioFilters,k=(j-OffsetSound)%AudioFilters;
         for(int i=block*Chunk;i<end;i++)for(int t=0;t<AudioWindows;t++){
             int index=i*Joined+Visual+t*AudioFilters+k;
-            val+=frames[i].pcm[t*AudioSpan+sampleIndex]*float(dx[index])*derive(float(x[index]));
+            val+=frames[base+i].pcm[t*AudioSpan+sampleIndex]*float(dx[index])*derive(float(x[index]));
         }
     }else if(j<OffsetInput+GateRows){
         for(int i=block*Chunk;i<end;i++)val+=float(dz[i*GateRows+j-OffsetInput]);

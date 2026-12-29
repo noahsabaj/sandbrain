@@ -14,7 +14,7 @@ static_assert(Parameters % 32 == 0 && (OffsetInput + GateRows + Heads) % 32 == 0
 inline std::string librarySource(const fs::path &dir) {
     std::string all;
     for (auto name : {"portable.h", "observation.h", "layout.h", "device_types.h", "entry.h", "products.gpu",
-                      "forward.gpu", "backward.gpu"})
+                      "forward.gpu", "backward.gpu", "experience.gpu"})
         all += readSource(dir / name);
     return all;
 }
@@ -156,14 +156,15 @@ struct Network {
         gpu.finish();
     }
     static size_t tiles(U a, U b) { return size_t(a / 32) * (b / 32) * TileGroup; }
-    void forward(U at, bool draw = true) {
-        gpu.run("embed", full * 64, 64, frames, states, w, assignment, x, at);
-        gpu.run("encodeState", tiles(full, GateRows), TileGroup, x, halfBank, z, assignment, at);
-        gpu.run("rememberState", full * Hidden, 64, w, assignment, x, z, r, states, alive, at, U(draw));
-        gpu.run("projectAction", tiles(full, Heads), TileGroup, r, halfBank, scores, assignment, at);
-        gpu.run("addBias", full * Heads, 64, w, assignment, scores, at);
+    void forward(U at, bool draw = true, U width = 0) {
+        U rows = width ? width : full;
+        gpu.run("embed", rows * 64, 64, frames, states, w, assignment, x, at, 1u, 0u);
+        gpu.run("encodeState", tiles(rows, GateRows), TileGroup, x, halfBank, z, assignment, at);
+        gpu.run("rememberState", rows * Hidden, 64, w, assignment, x, z, r, states, alive, at, U(draw));
+        gpu.run("projectAction", tiles(rows, Heads), TileGroup, r, halfBank, scores, assignment, at);
+        gpu.run("addBias", rows * Heads, 64, w, assignment, scores, at);
         if (draw)
-            gpu.run("chooseActions", full * MaxGroups, 32, settings, scores, states, records, alive, assignment,
+            gpu.run("chooseActions", rows * MaxGroups, 32, settings, scores, states, records, alive, assignment,
                     objectives, streams, at);
     }
     void setRate() {
@@ -171,7 +172,7 @@ struct Network {
         rates[0] = settings[0].lr / (1.f - std::pow(.9f, float(updates + 1)));
         rates[1] = 1.f / (1.f - std::pow(.999f, float(updates + 1)));
     }
-    void backward(bool assign = true, bool update = true) {
+    void backward(bool assign = true, bool update = true, Buffer<Frame> *observed = nullptr, U base = 0) {
         if (assign)
             gpu.run("assignCredit", n, 32, settings, records, scores);
         gpu.run("prepareLoss", count * 32, 32, settings, records, scores, delta, q);
@@ -186,7 +187,8 @@ struct Network {
         gpu.run("gradAction", chunks * tiles(Readout, Heads), TileGroup, r, dy, parts);
         gpu.run("gradLatent", chunks * tiles(ForecastIn, Hidden), TileGroup, q, predicted, parts);
         gpu.run("gradGates", chunks * tiles(Joined, GateRows), TileGroup, x, dz, parts);
-        gpu.run("gradSmall", chunks * (OffsetInput + GateRows + Heads), 32, frames, x, dx, dz, dy, parts);
+        gpu.run("gradSmall", chunks * (OffsetInput + GateRows + Heads), 32, observed ? *observed : frames, x,
+                dx, dz, dy, parts, base);
         gpu.run("sums", Parameters, 32, settings, parts, gradient, norms);
         gpu.run("factor", 1, 1, settings, norms, factors, records);
         if (update) {

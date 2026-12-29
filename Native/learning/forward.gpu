@@ -5,16 +5,16 @@ SB_ENTRY(packWeights)(SB_IN(const float,w,0),SB_IN(G,out,1) SB_BEGIN
     out[gid]=G(w[gid]);
 }
 SB_ENTRY(embed)(SB_IN(const Frame,frames,0),SB_IN(const Playback,players,1),
-                SB_IN(const float,weights,2),SB_IN(const U,bank,3),SB_IN(G,x,4),SB_SCALAR(at,5) SB_BEGIN
+                SB_IN(const float,weights,2),SB_IN(const U,bank,3),SB_IN(G,x,4),SB_SCALAR(at,5),SB_SCALAR(history,6),SB_SCALAR(base,7) SB_BEGIN
     U i=at+bid;
-    SB_PTR const Frame &f=frames[i];
+    SB_PTR const Frame &f=frames[base+i];
     SB_PTR const float *w=weights+bank[bid/32]*Parameters;
     SB_PTR G*row=x+i*Joined;
     for(int j=int(lid);j<Visual;j+=64)
         row[j]=G(visualFilter(f.pix+(j/Filters)*(Words/4),w+OffsetPicture,j%Filters));
     if(lid<Auditory)row[Visual+lid]=G(audioFilter(f.pcm+(lid/AudioFilters)*AudioSpan,w+OffsetSound,lid%AudioFilters));
     if(lid<Aux)row[Visual+Auditory+lid]=G(f.hud[lid]);
-    row[Sensory+lid]=G(f.last[lid]);row[Inputs+lid]=G(players[bid].mem.h[lid]);
+    row[Sensory+lid]=G(f.last[lid]);row[Inputs+lid]=history?G(players[bid].mem.h[lid]):G(0);
 }
 SB_ENTRY(rememberState)(SB_IN(const float,weights,0),SB_IN(const U,bank,1),SB_IN(const G,x,2),SB_IN(G,z,3),
                        SB_IN(G,representation,4),SB_IN(Playback,players,5),SB_IN(const U,live,6),SB_SCALAR(at,7),SB_SCALAR(commit,8) SB_BEGIN

@@ -14,6 +14,7 @@ struct Settings{
     float valueScale,forecastScale,branchScale,lr;
     U fields,worldOffset,phase,update;
     int test;float decay;
+    U replayWindows,blockSeed;float replayClip;
 };
 struct Playback{
     History mem;
@@ -27,6 +28,25 @@ struct Sample {
     int probeGroup,alternative;
     float dRound,dMatch,roundTarget,matchTarget,factor;
     float sensoryError,staleError;
+    int period,ordinal;
+    float oldLog;
+    int useRatio;
+};
+// A uniform reservoir of contiguous, causally ordered segments. Outcomes
+// are attached after the episode has ended, independently of collection.
+enum {Periods=96};
+struct Episode {
+    int finished,ticks,rounds,finalScore;
+    int result[Periods];
+    int paired,probe,group,alternate;
+    int sampled,actual,allowed;
+    float cfRound,cfMatch;
+    float weight;
+    U key;
+};
+struct Segment {
+    int start;
+    History initial;
 };
 struct Telemetry {
     int shots,hits,stabs,cuts,swaps,rounds,won,lost,completed,victories,active;

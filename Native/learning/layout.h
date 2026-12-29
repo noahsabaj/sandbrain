@@ -64,6 +64,14 @@ SB_FN float maxLogit(SB_PTR const float*y,int start,int count,float m){
     for(int i=start;i<start+count;i++)high=hi(high,combine(y[i],y[i+BranchWidth],m));
     return high;
 }
+SB_FN float logCommand(SB_PTR const float*y,int start,int count,int g,int chosen,int old,float m){
+    float high=maxLogit(y,start,count,m),total=0;
+    for(int i=start;i<start+count;i++)total+=fastExp(combine(y[i],y[i+BranchWidth],m)-high);
+    int j=start+chosen;
+    float p=fastExp(combine(y[j],y[j+BranchWidth],m)-high)/total;
+    float open=old<0?1.f:sigmoid(y[Write+g]);
+    return fastLog(hi(1e-20f,p*open+(chosen==old?1.f-open:0.f)));
+}
 SB_FN float groupLoss(SB_PTR const float*y,SB_PTR float*ds,int start,int count,int group,int chosen,
                        int old,float m,Credit a,Comparison cf){
     float high=maxLogit(y,start,count,m);
